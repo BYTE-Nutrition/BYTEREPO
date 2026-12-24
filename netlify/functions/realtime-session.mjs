@@ -33,10 +33,10 @@ The client may send session updates with structured meal estimates from the USDA
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
     type: 'realtime',
-    model: process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-mini',
+    model: process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1-mini',
     instructions,
     audio: {
-      input: { transcription: { model: 'gpt-4o-mini-transcribe', language: 'en' } },
+      input: { transcription: { model: 'gpt-transcribe', language: 'en' } },
       output: { voice: process.env.OPENAI_REALTIME_VOICE || 'marin' },
     },
   })
