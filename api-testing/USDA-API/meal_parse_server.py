@@ -13,8 +13,12 @@ and USDA_API_KEY work even when uvicorn is started without the npm shell sourcin
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
+import time
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +29,9 @@ load_dotenv(_env_dir / "dev.env")
 load_dotenv(_env_dir / ".env", override=True)
 
 import requests
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from fdc_nutrition import (
@@ -47,13 +52,120 @@ logger.info(
 )
 
 
+_DEV_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _is_production() -> bool:
+    env = (os.getenv("NODE_ENV") or os.getenv("ENV") or "").strip().lower()
+    return (
+        env == "production"
+        or os.getenv("RENDER", "").strip().lower() == "true"
+        or os.getenv("BYTE_REQUIRE_APP_KEY", "").strip() == "1"
+    )
+
+
 def _parse_cors_origins() -> list[str]:
-    """Comma-separated origins; strip whitespace. Default * when unset or empty."""
-    raw = (os.getenv("MEAL_PARSE_CORS_ORIGINS") or "*").strip()
-    if raw == "*":
-        return ["*"]
-    parts = [o.strip() for o in raw.split(",") if o.strip()]
-    return parts if parts else ["*"]
+    """Comma-separated origins. Never defaults to wildcard *; native clients send no Origin."""
+    raw = (os.getenv("MEAL_PARSE_CORS_ORIGINS") or os.getenv("ALLOWED_ORIGINS") or "").strip()
+    if raw and raw != "*":
+        parts = [o.strip() for o in raw.split(",") if o.strip() and o.strip() != "*"]
+        if parts:
+            return parts
+    if _is_production():
+        return []
+    return list(_DEV_CORS_ORIGINS)
+
+
+def _configured_app_api_key() -> str:
+    return (os.getenv("BYTE_APP_API_KEY") or "").strip()
+
+
+def _timing_safe_equal(provided: str, expected: str) -> bool:
+    left = hashlib.sha256(provided.encode("utf-8")).digest()
+    right = hashlib.sha256(expected.encode("utf-8")).digest()
+    return hmac.compare_digest(left, right)
+
+
+def _client_ip(request: Request) -> str:
+    nf = (request.headers.get("x-nf-client-connection-ip") or "").strip()
+    if nf:
+        return nf
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _rate_limit_window_s() -> float:
+    raw = os.getenv("BYTE_RATE_LIMIT_WINDOW_MS", "").strip()
+    try:
+        ms = int(raw) if raw else 60_000
+    except ValueError:
+        ms = 60_000
+    return max(1.0, ms / 1000.0)
+
+
+def _meal_parse_rate_limit_max() -> int:
+    raw = os.getenv("BYTE_MEAL_PARSE_RATE_LIMIT_MAX", "").strip()
+    try:
+        n = int(raw) if raw else 30
+    except ValueError:
+        n = 30
+    return max(1, n)
+
+
+def _enforce_app_key(request: Request) -> JSONResponse | None:
+    expected = _configured_app_api_key()
+    if not expected:
+        if _is_production():
+            return JSONResponse(
+                status_code=503,
+                content={"error": "Server misconfiguration: BYTE_APP_API_KEY is not set"},
+            )
+        return None
+    provided = (request.headers.get("x-byte-app-key") or "").strip()
+    if not provided or not _timing_safe_equal(provided, expected):
+        return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+    return None
+
+
+def _enforce_rate_limit(request: Request) -> JSONResponse | None:
+    window_s = _rate_limit_window_s()
+    max_hits = _meal_parse_rate_limit_max()
+    now = time.time()
+    bucket = _RATE_BUCKETS[_client_ip(request)]
+    cutoff = now - window_s
+    while bucket and bucket[0] <= cutoff:
+        bucket.popleft()
+    if len(bucket) >= max_hits:
+        retry_after = max(1, int(window_s - (now - bucket[0])) if bucket else int(window_s))
+        return JSONResponse(
+            status_code=429,
+            content={"error": "Too Many Requests"},
+            headers={"Retry-After": str(retry_after)},
+        )
+    bucket.append(now)
+    return None
+
+
+def _guard_meal_parse(request: Request) -> JSONResponse | None:
+    denied = _enforce_app_key(request)
+    if denied is not None:
+        return denied
+    return _enforce_rate_limit(request)
 
 
 app = FastAPI(title="Byte USDA meal-parse")
@@ -61,8 +173,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_parse_cors_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["POST", "OPTIONS", "GET"],
+    allow_headers=["Content-Type", "X-Byte-App-Key", "Accept"],
 )
 
 
@@ -128,7 +240,11 @@ def _empty_meal_parse_hint(*, openai_lines: int, openai_error: str | None = None
 
 
 @app.post("/meal-parse")
-def meal_parse(body: TranscriptBody) -> dict[str, Any]:
+def meal_parse(request: Request, body: TranscriptBody) -> dict[str, Any]:
+    denied = _guard_meal_parse(request)
+    if denied is not None:
+        return denied  # type: ignore[return-value]
+
     key = os.getenv("USDA_API_KEY", "").strip()
     if not key:
         raise HTTPException(status_code=503, detail="USDA_API_KEY is not set on the server")
@@ -168,8 +284,12 @@ def meal_parse(body: TranscriptBody) -> dict[str, Any]:
 
 
 @app.post("/meal-parse/debug")
-def meal_parse_debug(body: TranscriptBody) -> dict[str, Any]:
+def meal_parse_debug(request: Request, body: TranscriptBody) -> dict[str, Any]:
     """Returns items plus a trace. Enable with MEAL_PARSE_DEBUG=1 on the server."""
+    denied = _guard_meal_parse(request)
+    if denied is not None:
+        return denied  # type: ignore[return-value]
+
     if os.getenv("MEAL_PARSE_DEBUG", "").strip() != "1":
         raise HTTPException(
             status_code=404,

@@ -11,7 +11,9 @@ Set **`VITE_MEAL_PARSE_STRICT`** to `1`, `true`, or `yes` in the app `.env` (the
 - **Method:** `POST`
 - **URL:** Whatever you set in `VITE_MEAL_PARSE_URL` (e.g. `https://api.example.com/meal-parse` or `http://localhost:5050/meal-parse` on the same host as [realtime-proxy](../../realtime-proxy))
 - **Content-Type:** `application/json`
-- **CORS:** Allow your web app origin.
+- **Required in production:** `X-Byte-App-Key` matching server `BYTE_APP_API_KEY`
+- **CORS:** Set `MEAL_PARSE_CORS_ORIGINS` or `ALLOWED_ORIGINS` to explicit browser origins. Do not use `*`. Native clients with no `Origin` header are allowed.
+- **Rate limit:** per-IP in-memory limit (default 30 requests / 60s). Over limit → `429` with `Retry-After`.
 
 ## Request body
 
@@ -25,7 +27,7 @@ Set **`VITE_MEAL_PARSE_STRICT`** to `1`, `true`, or `yes` in the app `.env` (the
 | ------------- | ------ | -------- | ------------------------------ |
 | `transcript`  | string | yes      | User’s meal description        |
 
-Recommended server-side limits: max transcript length (e.g. 4k chars), rate limiting, and authentication if the endpoint is public.
+Server-side limits in this repo: max transcript length, per-IP rate limiting, and `X-Byte-App-Key` authentication via `BYTE_APP_API_KEY`.
 
 ## Success response
 

@@ -2,6 +2,13 @@
  * POST /meal-parse — transcript → MealItem[] via OpenAI Chat Completions (gpt-4o-mini).
  */
 import crypto from 'node:crypto'
+import {
+  checkAppApiKey,
+  clientIpFromHeaders,
+  consumeRateLimit,
+  mealParseRateLimitMax,
+  rateLimitWindowMs,
+} from '../shared/byte-backend-security.mjs'
 
 const MAX_TRANSCRIPT = 8000
 
@@ -77,6 +84,23 @@ export function registerMealParse(app, getApiKey) {
   })
 
   app.post('/meal-parse', async (req, res) => {
+    const auth = checkAppApiKey(req.get('X-Byte-App-Key'))
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error })
+      return
+    }
+
+    const ip = clientIpFromHeaders(req.headers, req.ip || 'unknown')
+    const limit = consumeRateLimit('meal-parse', ip, {
+      windowMs: rateLimitWindowMs(),
+      max: mealParseRateLimitMax(),
+    })
+    if (!limit.ok) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec))
+      res.status(429).json({ error: 'Too Many Requests' })
+      return
+    }
+
     const apiKey = getApiKey()
     if (!apiKey) {
       res.status(500).json({ error: 'Server misconfiguration: OPENAI_API_KEY is not set' })

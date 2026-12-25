@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
+import { byteAppAuthHeaders } from '@/lib/byteAppKey'
 import { BYTE_REALTIME_COACH_BASE } from '@/lib/realtimeCoachBase'
 import { buildAssistantMealContextFromLive, mealParsePipelineConfigured } from '@/lib/realtimeMealContext'
 import type { MealItem } from '@/lib/types'
@@ -435,6 +436,7 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
       const url = sessionUrl.trim()
       const sdpHeaders: Record<string, string> = {
         'Content-Type': 'application/sdp',
+        ...byteAppAuthHeaders(),
       }
       const goals = goalsHeader?.trim()
       if (goals) {

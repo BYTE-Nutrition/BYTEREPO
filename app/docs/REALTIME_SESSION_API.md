@@ -21,8 +21,10 @@ The browser **never** receives your standard API key.
 - **URL:** Whatever you set in `VITE_REALTIME_SESSION_URL` (e.g. `https://api.example.com/realtime/session`)
 - **Content-Type:** `application/sdp` (or `text/plain` if your framework maps it)
 - **Body:** Raw WebRTC **offer** SDP string (not JSON).
-- **Optional headers:** `X-Byte-Goals` — free-text line appended to the Realtime `instructions` (e.g. `User's daily goals: 1800 kcal, 140g protein, …`). The Byte app sends the user’s macro targets when connecting.
-- **CORS:** Allow your web app origin (including custom headers if you use `X-Byte-Goals`).
+- **Required in production:** `X-Byte-App-Key` — must match server `BYTE_APP_API_KEY` (constant-time compare). Missing/wrong key → `401`. If `BYTE_APP_API_KEY` is unset in production → `503`.
+- **Optional headers:** `X-Byte-Goals` — numeric daily goals only, max 120 characters, in the exact form `User's daily goals: 1800 kcal, 140g protein, 180g carbs, 60g fat.` Arbitrary free text is ignored and is **not** appended to Realtime instructions.
+- **CORS:** Set `ALLOWED_ORIGINS` to explicit browser origins (comma-separated). Do not use `*`. Native iOS clients with no `Origin` header are allowed. Allow custom headers `X-Byte-Goals` and `X-Byte-App-Key`.
+- **Rate limit:** per-IP in-memory limit (default 10 requests / 60s). Over limit → `429` with `Retry-After`.
 
 ## Success response
 
@@ -47,8 +49,10 @@ Example:
 | Variable            | Required | Notes |
 | ------------------- | -------- | ----- |
 | `OPENAI_API_KEY`    | yes      | Standard org/project key; **never** exposed to the client. |
+| `BYTE_APP_API_KEY`  | yes in production | Shared app key. Clients send `X-Byte-App-Key`. Fail closed in production if unset or mismatched. |
+| `ALLOWED_ORIGINS`   | yes for browser clients in production | Comma-separated origins. Wildcard `*` is ignored. |
 
-Optional: `ALLOWED_ORIGINS` (comma-separated) for CORS in production.
+Optional: `BYTE_RATE_LIMIT_WINDOW_MS`, `BYTE_REALTIME_RATE_LIMIT_MAX`.
 
 ## Session configuration (server-side only)
 

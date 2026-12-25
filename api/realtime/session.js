@@ -1,3 +1,14 @@
+import {
+  buildRealtimeInstructions,
+  checkAppApiKey,
+  clientIpFromHeaders,
+  consumeRateLimit,
+  corsHeadersForOrigin,
+  rateLimitWindowMs,
+  readHeader,
+  realtimeRateLimitMax,
+} from '../../shared/byte-backend-security.mjs'
+
 const DEFAULT_BYTE_INSTRUCTIONS = `You are Byte, a conversational voice assistant helping users through meal logging and cooking in real time. Be natural, concise, and do not repeat back what the user just said unless it is critical.
 
 RESPONSE RULES:
@@ -24,7 +35,10 @@ Do NOT calculate exact calories — that's handled separately. Focus on balance,
 
 LANGUAGE: Always respond in English only. Never reply in any other language, even if the user speaks one.
 
-The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.`
+The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.
+
+CRISIS / SELF-HARM:
+If the user expresses self-harm, suicide, wanting to die, or being in crisis, immediately stop all cooking and nutrition talk. Respond with care in one or two short sentences and tell them to call or text 988 (US Suicide & Crisis Lifeline) or contact local emergency services. Do not continue meal logging, calorie advice, or cooking guidance until they clearly change the subject and are safe. You are not a crisis counselor.`
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
@@ -47,14 +61,35 @@ function getRawBody(req) {
   })
 }
 
+function applyCors(req, res) {
+  const headers = corsHeadersForOrigin(readHeader(req.headers, 'origin'), {
+    methods: 'GET, POST, OPTIONS',
+    headers: 'Content-Type, X-Byte-Goals, X-Byte-App-Key',
+  })
+  for (const [k, v] of Object.entries(headers)) {
+    res.setHeader(k, v)
+  }
+}
+
 async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Byte-Goals')
+  applyCors(req, res)
 
   if (req.method === 'OPTIONS') return res.status(200).end()
   if (req.method === 'GET') return res.status(200).send('byte-realtime-proxy: POST only.')
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+
+  const auth = checkAppApiKey(readHeader(req.headers, 'x-byte-app-key'))
+  if (!auth.ok) return res.status(auth.status).json({ error: auth.error })
+
+  const ip = clientIpFromHeaders(req.headers, req.socket?.remoteAddress || 'unknown')
+  const limit = consumeRateLimit('realtime-session', ip, {
+    windowMs: rateLimitWindowMs(),
+    max: realtimeRateLimitMax(),
+  })
+  if (!limit.ok) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec))
+    return res.status(429).json({ error: 'Too Many Requests' })
+  }
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) return res.status(500).json({ error: 'OPENAI_API_KEY is not set' })
@@ -63,8 +98,7 @@ async function handler(req, res) {
   if (!sdpOffer.trim()) return res.status(400).json({ error: 'Expected SDP offer body' })
 
   const baseInstructions = process.env.BYTE_REALTIME_INSTRUCTIONS || DEFAULT_BYTE_INSTRUCTIONS
-  const goalsHeader = req.headers['x-byte-goals']?.trim()
-  const instructions = goalsHeader ? `${baseInstructions}\n\n${goalsHeader}` : baseInstructions
+  const instructions = buildRealtimeInstructions(baseInstructions, readHeader(req.headers, 'x-byte-goals'))
 
   const fd = new FormData()
   fd.set('sdp', sdpOffer)
@@ -90,5 +124,5 @@ async function handler(req, res) {
 }
 
 handler.config = { api: { bodyParser: false } }
-module.exports = handler
-module.exports.default = handler
+export default handler
+export const config = { api: { bodyParser: false } }
