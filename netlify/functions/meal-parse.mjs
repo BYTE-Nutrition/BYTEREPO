@@ -1,18 +1,38 @@
 /**
  * Meal transcript → structured items via OpenAI Chat Completions (same as api/meal-parse.js).
- * Env: OPENAI_API_KEY, OPENAI_MEAL_PARSE_MODEL (optional)
+ * Env: OPENAI_API_KEY, BYTE_APP_API_KEY (required in production), OPENAI_MEAL_PARSE_MODEL, ALLOWED_ORIGINS
  */
 import crypto from 'node:crypto'
+import {
+  checkAppApiKey,
+  clientIpFromHeaders,
+  consumeRateLimit,
+  corsHeadersForOrigin,
+  mealParseRateLimitMax,
+  rateLimitWindowMs,
+  readHeader,
+} from '../../shared/byte-backend-security.mjs'
 
 const MAX_TRANSCRIPT = 8000
 
 const PARSE_SYSTEM_PROMPT =
   'You are a nutrition data parser. Given a description of a meal or ingredients, return a JSON array of meal items with estimated nutritional data. Be accurate with quantities. Return only valid JSON, no explanation. Wrap the array in an object with key "items". Each item: id (string), name (string), amount (string), calories, protein, carbs, fat (numbers).'
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+const CORS_OPTS = {
+  methods: 'POST, OPTIONS',
+  headers: 'Content-Type, X-Byte-App-Key',
+}
+
+function corsFor(event) {
+  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), CORS_OPTS)
+}
+
+function json(statusCode, cors, body, extraHeaders = {}) {
+  return {
+    statusCode,
+    headers: { ...cors, 'Content-Type': 'application/json', ...extraHeaders },
+    body: JSON.stringify(body),
+  }
 }
 
 function isMealItemShape(x) {
@@ -48,25 +68,32 @@ function normalizeItems(raw) {
 
 export const handler = async (event) => {
   const method = event.httpMethod || 'GET'
+  const cors = corsFor(event)
 
   if (method === 'OPTIONS') {
     return { statusCode: 200, headers: cors, body: '' }
   }
   if (method !== 'POST') {
-    return {
-      statusCode: 405,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Method not allowed' }),
-    }
+    return json(405, cors, { error: 'Method not allowed' })
+  }
+
+  const auth = checkAppApiKey(readHeader(event.headers, 'x-byte-app-key'))
+  if (!auth.ok) {
+    return json(auth.status, cors, { error: auth.error })
+  }
+
+  const ip = clientIpFromHeaders(event.headers, 'unknown')
+  const limit = consumeRateLimit('meal-parse', ip, {
+    windowMs: rateLimitWindowMs(),
+    max: mealParseRateLimitMax(),
+  })
+  if (!limit.ok) {
+    return json(429, cors, { error: 'Too Many Requests' }, { 'Retry-After': String(limit.retryAfterSec) })
   }
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) {
-    return {
-      statusCode: 500,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'OPENAI_API_KEY is not set' }),
-    }
+    return json(500, cors, { error: 'OPENAI_API_KEY is not set' })
   }
 
   let body = event.body || '{}'
@@ -77,28 +104,16 @@ export const handler = async (event) => {
   try {
     parsedBody = JSON.parse(body)
   } catch {
-    return {
-      statusCode: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Invalid JSON body' }),
-    }
+    return json(400, cors, { error: 'Invalid JSON body' })
   }
 
   const transcript =
     parsedBody && typeof parsedBody.transcript === 'string' ? parsedBody.transcript.trim() : ''
   if (!transcript) {
-    return {
-      statusCode: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Expected JSON body with transcript string' }),
-    }
+    return json(400, cors, { error: 'Expected JSON body with transcript string' })
   }
   if (transcript.length > MAX_TRANSCRIPT) {
-    return {
-      statusCode: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Transcript too long' }),
-    }
+    return json(400, cors, { error: 'Transcript too long' })
   }
 
   try {
@@ -122,53 +137,29 @@ export const handler = async (event) => {
     const data = await r.json().catch(() => ({}))
     if (!r.ok) {
       const msg = typeof data?.error?.message === 'string' ? data.error.message : 'OpenAI meal parse failed'
-      return {
-        statusCode: 500,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: msg }),
-      }
+      return json(500, cors, { error: msg })
     }
 
     const content = data?.choices?.[0]?.message?.content
     if (typeof content !== 'string') {
-      return {
-        statusCode: 500,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'Invalid model response' }),
-      }
+      return json(500, cors, { error: 'Invalid model response' })
     }
 
     let parsed
     try {
       parsed = JSON.parse(content)
     } catch {
-      return {
-        statusCode: 500,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'Model returned non-JSON' }),
-      }
+      return json(500, cors, { error: 'Model returned non-JSON' })
     }
 
     const items = normalizeItems(parsed?.items)
     if (!items) {
-      return {
-        statusCode: 500,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'Model response missing items array' }),
-      }
+      return json(500, cors, { error: 'Model response missing items array' })
     }
 
-    return {
-      statusCode: 200,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items }),
-    }
+    return json(200, cors, { items })
   } catch (e) {
     console.error('meal-parse function', e)
-    return {
-      statusCode: 500,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: e instanceof Error ? e.message : 'Meal parse failed' }),
-    }
+    return json(500, cors, { error: e instanceof Error ? e.message : 'Meal parse failed' })
   }
 }

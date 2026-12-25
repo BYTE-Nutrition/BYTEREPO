@@ -1,7 +1,19 @@
 /**
  * OpenAI Realtime WebRTC SDP relay (same contract as api/realtime/session.js).
- * Env: OPENAI_API_KEY (required), OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE, BYTE_REALTIME_INSTRUCTIONS
+ * Env: OPENAI_API_KEY (required), BYTE_APP_API_KEY (required in production),
+ * OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE, BYTE_REALTIME_INSTRUCTIONS, ALLOWED_ORIGINS
  */
+import {
+  buildRealtimeInstructions,
+  checkAppApiKey,
+  clientIpFromHeaders,
+  consumeRateLimit,
+  corsHeadersForOrigin,
+  rateLimitWindowMs,
+  readHeader,
+  realtimeRateLimitMax,
+} from '../../shared/byte-backend-security.mjs'
+
 const DEFAULT_BYTE_INSTRUCTIONS = `You are Byte, a conversational voice assistant helping users through meal logging and cooking in real time. Be natural, concise, and do not repeat back what the user just said unless it is critical.
 
 RESPONSE RULES:
@@ -28,7 +40,10 @@ Do NOT calculate exact calories — that's handled separately. Focus on balance,
 
 LANGUAGE: Always respond in English only. Never reply in any other language, even if the user speaks one.
 
-The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.`
+The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.
+
+CRISIS / SELF-HARM:
+If the user expresses self-harm, suicide, wanting to die, or being in crisis, immediately stop all cooking and nutrition talk. Respond with care in one or two short sentences and tell them to call or text 988 (US Suicide & Crisis Lifeline) or contact local emergency services. Do not continue meal logging, calorie advice, or cooking guidance until they clearly change the subject and are safe. You are not a crisis counselor.`
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
@@ -42,10 +57,13 @@ function buildSessionConfigJson(instructions) {
   })
 }
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Byte-Goals',
+const CORS_OPTS = {
+  methods: 'GET, POST, OPTIONS',
+  headers: 'Content-Type, X-Byte-Goals, X-Byte-App-Key',
+}
+
+function corsFor(event) {
+  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), CORS_OPTS)
 }
 
 function decodeBody(event) {
@@ -56,17 +74,17 @@ function decodeBody(event) {
   return raw
 }
 
-function header(event, name) {
-  const h = event.headers || {}
-  const lower = name.toLowerCase()
-  for (const [k, v] of Object.entries(h)) {
-    if (k.toLowerCase() === lower) return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : ''
+function json(statusCode, cors, body, extraHeaders = {}) {
+  return {
+    statusCode,
+    headers: { ...cors, 'Content-Type': 'application/json', ...extraHeaders },
+    body: JSON.stringify(body),
   }
-  return ''
 }
 
 export const handler = async (event) => {
   const method = event.httpMethod || 'GET'
+  const cors = corsFor(event)
 
   if (method === 'OPTIONS') {
     return { statusCode: 200, headers: cors, body: '' }
@@ -79,34 +97,35 @@ export const handler = async (event) => {
     }
   }
   if (method !== 'POST') {
-    return {
-      statusCode: 405,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Method not allowed' }),
-    }
+    return json(405, cors, { error: 'Method not allowed' })
+  }
+
+  const auth = checkAppApiKey(readHeader(event.headers, 'x-byte-app-key'))
+  if (!auth.ok) {
+    return json(auth.status, cors, { error: auth.error })
+  }
+
+  const ip = clientIpFromHeaders(event.headers, event.headers?.['client-ip'] || 'unknown')
+  const limit = consumeRateLimit('realtime-session', ip, {
+    windowMs: rateLimitWindowMs(),
+    max: realtimeRateLimitMax(),
+  })
+  if (!limit.ok) {
+    return json(429, cors, { error: 'Too Many Requests' }, { 'Retry-After': String(limit.retryAfterSec) })
   }
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) {
-    return {
-      statusCode: 500,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'OPENAI_API_KEY is not set' }),
-    }
+    return json(500, cors, { error: 'OPENAI_API_KEY is not set' })
   }
 
   const sdpOffer = decodeBody(event)
   if (!sdpOffer.trim()) {
-    return {
-      statusCode: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Expected SDP offer body' }),
-    }
+    return json(400, cors, { error: 'Expected SDP offer body' })
   }
 
   const baseInstructions = process.env.BYTE_REALTIME_INSTRUCTIONS || DEFAULT_BYTE_INSTRUCTIONS
-  const goalsHeader = header(event, 'x-byte-goals')?.trim()
-  const instructions = goalsHeader ? `${baseInstructions}\n\n${goalsHeader}` : baseInstructions
+  const instructions = buildRealtimeInstructions(baseInstructions, readHeader(event.headers, 'x-byte-goals'))
 
   const fd = new FormData()
   fd.set('sdp', sdpOffer)
@@ -121,11 +140,7 @@ export const handler = async (event) => {
     const text = await r.text()
     if (!r.ok) {
       console.error('OpenAI error', r.status, text.slice(0, 500))
-      return {
-        statusCode: 502,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'Upstream realtime session failed' }),
-      }
+      return json(502, cors, { error: 'Upstream realtime session failed' })
     }
     return {
       statusCode: 200,
@@ -134,10 +149,6 @@ export const handler = async (event) => {
     }
   } catch (e) {
     console.error('realtime-session function', e)
-    return {
-      statusCode: 500,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Failed to create realtime session' }),
-    }
+    return json(500, cors, { error: 'Failed to create realtime session' })
   }
 }

@@ -11,8 +11,11 @@ In **Netlify** → your site → **Site configuration** → **Environment variab
 | Variable | Scopes | Value |
 |----------|--------|--------|
 | **`OPENAI_API_KEY`** | All (or at least **Functions** + any scope Netlify uses for serverless) | Your OpenAI secret key |
+| **`BYTE_APP_API_KEY`** | Functions | Shared app key. Production fails closed if this is unset. Clients must send `X-Byte-App-Key`. |
+| **`ALLOWED_ORIGINS`** | Functions | Comma-separated browser origins. Do not use `*`. Native iOS clients with no `Origin` header are still allowed. |
+| **`VITE_BYTE_APP_API_KEY`** | Build | Same value as `BYTE_APP_API_KEY`. Vite embeds this in the client bundle so the app can send `X-Byte-App-Key`. |
 
-Without this, `/.netlify/functions/realtime-session` cannot call OpenAI.
+Without `OPENAI_API_KEY`, `/.netlify/functions/realtime-session` cannot call OpenAI. Without `BYTE_APP_API_KEY` in production, those functions return **503**.
 
 ### Required for the **browser build** (Vite embeds these)
 
@@ -24,6 +27,7 @@ Set for **Production** (and **Preview** if you use branch deploys). After changi
 | **`VITE_MEAL_PARSE_URL`** | `/meal-parse` **or** full Render URL (below) | Same-origin `/meal-parse` → Netlify **OpenAI-only** function. Full `https://…onrender.com/meal-parse` → **USDA** service on Render. |
 | **`VITE_SUPABASE_URL`** | `https://….supabase.co` | Auth + cloud sync |
 | **`VITE_SUPABASE_ANON_KEY`** | `sb_publishable_…` | Supabase anon key |
+| **`VITE_BYTE_APP_API_KEY`** | (same as `BYTE_APP_API_KEY`) | Sent as `X-Byte-App-Key` on `/realtime/session` and `/meal-parse`. |
 
 Optional: `VITE_POSTHOG_KEY`, `VITE_MEAL_PARSE_STRICT`, `OPENAI_REALTIME_MODEL`, `OPENAI_REALTIME_VOICE`, `OPENAI_MEAL_PARSE_MODEL`, `BYTE_REALTIME_INSTRUCTIONS` (function env; same screen).
 
@@ -37,7 +41,7 @@ Optional: `VITE_POSTHOG_KEY`, `VITE_MEAL_PARSE_STRICT`, `OPENAI_REALTIME_MODEL`,
 2. **DevTools** → **Network** → find **`realtime`** or the request whose URL ends with **`/realtime/session`** (method **POST**).
 3. **Success:** Response **Content-Type** is **`application/sdp`** (SDP answer). Status **200**.
 4. **Wrong:** Response is **HTML** (often `text/html`) — SPA fallback is winning; confirm deploy includes [`app/public/_redirects`](../app/public/_redirects) and [`netlify/functions/realtime-session.mjs`](../netlify/functions/realtime-session.mjs).
-5. **Wrong:** **401/500** — open **Netlify** → **Functions** → **realtime-session** logs; confirm **`OPENAI_API_KEY`** is set for the environment that served that deploy.
+5. **Wrong:** **401/500/503** — open **Netlify** → **Functions** → **realtime-session** logs; confirm **`OPENAI_API_KEY`** and **`BYTE_APP_API_KEY`** are set, and that the browser build has matching **`VITE_BYTE_APP_API_KEY`**.
 
 ---
 
@@ -50,7 +54,8 @@ If the Python service is deployed (e.g. `https://byterepo.onrender.com`):
    (replace host with your real Render web service URL.)
 
 2. **Render** → service → **Environment**:  
-   **`MEAL_PARSE_CORS_ORIGINS`** = every **browser origin** that will call this API, comma-separated (spaces after commas are fine). Examples:
+   **`BYTE_APP_API_KEY`** = the same shared app key as Netlify / `VITE_BYTE_APP_API_KEY`.  
+   **`MEAL_PARSE_CORS_ORIGINS`** = every **browser origin** that will call this API, comma-separated (spaces after commas are fine). Do **not** use `*`. Examples:
    - Netlify only: `https://your-site.netlify.app`
    - Netlify **and** local Vite: `https://your-site.netlify.app,http://localhost:5173`  
    If `http://localhost:5173` is missing, **`npm run dev`** will hit a CORS error while production may still work. **Alternative (no Render CORS change for localhost):** in **`app/.env.local`** set **`VITE_MEAL_PARSE_USDA_TARGET=https://…onrender.com`** (no trailing slash) and **`VITE_MEAL_PARSE_URL=/meal-parse-usda`** so Vite proxies same-origin **`/meal-parse-usda`** → Render’s **`/meal-parse`** (see **`app/.env.example`**). Restart **`npm run dev`** after editing.

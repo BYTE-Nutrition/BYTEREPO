@@ -48,8 +48,9 @@ Set in **Netlify** site environment (or `app/.env.local` locally). **Never** put
 |----------|-----------------|-------------|
 | `VITE_REALTIME_SESSION_URL` | `/realtime/session` or `https://your-api.example.com/realtime/session` | POST endpoint for WebRTC SDP relay. |
 | `VITE_MEAL_PARSE_URL` | `/meal-parse` or `https://your-api.example.com/meal-parse` | POST JSON `{ transcript }` → `{ items }`. |
+| `VITE_BYTE_APP_API_KEY` | (same as server `BYTE_APP_API_KEY`) | Sent as `X-Byte-App-Key`. Public in the Vite bundle; not the OpenAI secret. |
 
-Production (**Netlify**): use path-only URLs **`/realtime/session`** and **`/meal-parse`** (rewrites in `app/public/_redirects` → `netlify/functions/`). Add **`OPENAI_API_KEY`** (and optional `OPENAI_MEAL_PARSE_MODEL`, `OPENAI_REALTIME_*`, `BYTE_REALTIME_INSTRUCTIONS`) under **Site configuration → Environment variables** so functions can call OpenAI.
+Production (**Netlify**): use path-only URLs **`/realtime/session`** and **`/meal-parse`** (rewrites in `app/public/_redirects` → `netlify/functions/`). Add **`OPENAI_API_KEY`**, **`BYTE_APP_API_KEY`**, **`ALLOWED_ORIGINS`**, and **`VITE_BYTE_APP_API_KEY`** (and optional `OPENAI_MEAL_PARSE_MODEL`, `OPENAI_REALTIME_*`, `BYTE_REALTIME_INSTRUCTIONS`) under **Site configuration → Environment variables** so functions can call OpenAI and the browser can send `X-Byte-App-Key`.
 
 Production (**external proxy**): use full **HTTPS** URLs pointing at **`realtime-proxy`** on Railway/Render/etc.
 
@@ -58,17 +59,21 @@ Production (**external proxy**): use full **HTTPS** URLs pointing at **`realtime
 | Variable | Description |
 |----------|-------------|
 | `OPENAI_API_KEY` | **Required.** OpenAI API key; set on Railway/Render or in shell. |
+| `BYTE_APP_API_KEY` | **Required in production.** Shared app key; clients send `X-Byte-App-Key`. Fail closed if unset on Render/Netlify/Vercel. Optional for local `npm start`. |
 | `PORT` | Optional; default `5050`. |
 | `OPENAI_REALTIME_MODEL` | Optional; default `gpt-realtime-mini`. |
 | `OPENAI_REALTIME_VOICE` | Optional; default `marin`. |
-| `ALLOWED_ORIGINS` | Optional CORS allowlist (comma-separated). |
+| `ALLOWED_ORIGINS` | Comma-separated CORS allowlist. Do not use `*`. Native clients with no `Origin` header are allowed. |
+| `BYTE_RATE_LIMIT_WINDOW_MS` | Optional; default `60000`. |
+| `BYTE_REALTIME_RATE_LIMIT_MAX` | Optional; default `10` POSTs per IP per window. |
+| `BYTE_MEAL_PARSE_RATE_LIMIT_MAX` | Optional; default `30` POSTs per IP per window. |
 
 See **`realtime-proxy/.env.example`** and **`app/.env.example`**.
 
 ## Deployment
 
 - **Netlify:** Link the GitHub repo; **`netlify.toml`** sets **`base = "app"`**, build **`npm ci && npm run build`**, publish **`dist`**. Functions live in **`netlify/functions/`**; **`app/public/_redirects`** maps **`/realtime/session`** and **`/meal-parse`** to them before the SPA fallback. **Step-by-step env + verification:** [`docs/NETLIFY_DEPLOY.md`](docs/NETLIFY_DEPLOY.md).
-- **Backend only (`realtime-proxy/`)** → **Railway** or **Render** if you prefer not to use serverless: set **`OPENAI_API_KEY`**, expose HTTPS, then set **`VITE_REALTIME_SESSION_URL`** / **`VITE_MEAL_PARSE_URL`** to that host.
+- **Backend only (`realtime-proxy/`)** → **Railway** or **Render** if you prefer not to use serverless: set **`OPENAI_API_KEY`**, **`BYTE_APP_API_KEY`**, and **`ALLOWED_ORIGINS`**, expose HTTPS, then set **`VITE_REALTIME_SESSION_URL`** / **`VITE_MEAL_PARSE_URL`** / **`VITE_BYTE_APP_API_KEY`** to that host.
 
 ## Scripts (repo root)
 

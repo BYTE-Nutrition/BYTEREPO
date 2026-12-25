@@ -1,3 +1,4 @@
+import { byteAppAuthHeaders } from '@/lib/byteAppKey'
 import { parseMealFromTranscript } from '@/lib/nutrition'
 import type { MealItem } from '@/lib/types'
 
@@ -109,7 +110,11 @@ export async function parseMealWithApi(
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...byteAppAuthHeaders(),
+      },
       body: JSON.stringify({ transcript: text }),
       signal: combined.signal,
     })

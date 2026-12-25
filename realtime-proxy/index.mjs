@@ -11,6 +11,9 @@
  * `process.env` and is not logged or returned in any JSON/body response.
  * `dotenv` loads `realtime-proxy/.env` on startup (see below) so `npm start`
  * picks up OPENAI_API_KEY without manual export.
+ *
+ * Production: set BYTE_APP_API_KEY and require clients to send X-Byte-App-Key.
+ * Set ALLOWED_ORIGINS to the browser origins that may call this server.
  */
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +21,16 @@ import dotenv from 'dotenv'
 import cors from 'cors'
 import express from 'express'
 import { registerMealParse } from './meal-parse.mjs'
+import {
+  buildRealtimeInstructions,
+  checkAppApiKey,
+  clientIpFromHeaders,
+  consumeRateLimit,
+  isOriginAllowed,
+  parseAllowedOrigins,
+  rateLimitWindowMs,
+  realtimeRateLimitMax,
+} from '../shared/byte-backend-security.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 dotenv.config({ path: path.join(__dirname, '.env') })
@@ -51,7 +64,10 @@ Do NOT calculate exact calories — that's handled separately. Focus on balance,
 
 LANGUAGE: Always respond in English only. Never reply in any other language, even if the user speaks one.
 
-The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.`
+The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.
+
+CRISIS / SELF-HARM:
+If the user expresses self-harm, suicide, wanting to die, or being in crisis, immediately stop all cooking and nutrition talk. Respond with care in one or two short sentences and tell them to call or text 988 (US Suicide & Crisis Lifeline) or contact local emergency services. Do not continue meal logging, calorie advice, or cooking guidance until they clearly change the subject and are safe. You are not a crisis counselor.`
 
 /** Initial session for POST /v1/realtime/calls — keep fields aligned with OpenAI’s allowlist (no turn_detection here). */
 function buildSessionConfigJson(instructions) {
@@ -69,23 +85,37 @@ function buildSessionConfigJson(instructions) {
 }
 
 function corsOptions() {
-  const raw = process.env.ALLOWED_ORIGINS
-  if (!raw || raw === '*') {
-    return { origin: true }
-  }
-  const list = raw.split(',').map((s) => s.trim()).filter(Boolean)
+  const list = parseAllowedOrigins()
   return {
     origin(origin, cb) {
-      if (!origin || list.includes(origin)) {
+      if (isOriginAllowed(origin, list)) {
         cb(null, true)
         return
       }
-      cb(new Error('Not allowed by CORS'))
+      cb(null, false)
     },
+    allowedHeaders: ['Content-Type', 'X-Byte-Goals', 'X-Byte-App-Key'],
   }
 }
 
+function rejectUnauthorized(req, res) {
+  const auth = checkAppApiKey(req.get('X-Byte-App-Key'))
+  if (auth.ok) return false
+  res.status(auth.status).json({ error: auth.error })
+  return true
+}
+
+function rejectRateLimited(req, res, bucket, max) {
+  const ip = clientIpFromHeaders(req.headers, req.ip || 'unknown')
+  const limit = consumeRateLimit(bucket, ip, { windowMs: rateLimitWindowMs(), max })
+  if (limit.ok) return false
+  res.setHeader('Retry-After', String(limit.retryAfterSec))
+  res.status(429).json({ error: 'Too Many Requests' })
+  return true
+}
+
 const app = express()
+app.set('trust proxy', 1)
 app.use(cors(corsOptions()))
 app.use(express.json({ limit: '128kb' }))
 app.use(express.text({ type: ['application/sdp', 'text/plain'], limit: '256kb' }))
@@ -104,6 +134,9 @@ app.get('/realtime/session', (_req, res) => {
 })
 
 app.post('/realtime/session', async (req, res) => {
+  if (rejectUnauthorized(req, res)) return
+  if (rejectRateLimited(req, res, 'realtime-session', realtimeRateLimitMax())) return
+
   if (!OPENAI_API_KEY) {
     res.status(500).json({ error: 'Server misconfiguration: OPENAI_API_KEY is not set' })
     return
@@ -116,11 +149,7 @@ app.post('/realtime/session', async (req, res) => {
   }
 
   const baseInstructions = process.env.BYTE_REALTIME_INSTRUCTIONS || DEFAULT_BYTE_INSTRUCTIONS
-  const goalsHeader = req.get('X-Byte-Goals')?.trim()
-  const instructions = goalsHeader
-    ? `${baseInstructions}\n\n${goalsHeader}`
-    : baseInstructions
-
+  const instructions = buildRealtimeInstructions(baseInstructions, req.get('X-Byte-Goals'))
   const sessionJson = buildSessionConfigJson(instructions)
 
   const fd = new FormData()

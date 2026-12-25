@@ -1,8 +1,16 @@
-# Render Blueprint: free-tier web service for USDA meal-parse (FastAPI).
+# Render Blueprint: free-tier web services for the Node realtime-proxy and USDA meal-parse.
 # https://render.com/docs/infrastructure-as-code
 #
 # After you connect this repo in Render → New → Blueprint, set secret env vars
-# in the dashboard when prompted (USDA_API_KEY, OPENAI_API_KEY).
+# in the dashboard when prompted:
+#   OPENAI_API_KEY, USDA_API_KEY, BYTE_APP_API_KEY, ALLOWED_ORIGINS, MEAL_PARSE_CORS_ORIGINS
+#
+# BYTE_APP_API_KEY is required in production. Clients must send:
+#   X-Byte-App-Key: <BYTE_APP_API_KEY>
+# The Vite app reads the same value from VITE_BYTE_APP_API_KEY (public in the bundle).
+#
+# CORS: set ALLOWED_ORIGINS / MEAL_PARSE_CORS_ORIGINS to explicit browser origins.
+# Do not use *. Native iOS clients with no Origin header are still allowed.
 #
 # Netlify: set VITE_MEAL_PARSE_URL to your Render URL + path, e.g.
 #   https://byte-meal-parse.onrender.com/meal-parse
@@ -17,10 +25,13 @@ services:
     plan: free
     region: oregon
     rootDir: realtime-proxy
-    buildCommand: npm install
+    # Full repo is cloned; ../shared must resolve from this rootDir.
+    buildCommand: npm install && test -f ../shared/byte-backend-security.mjs
     startCommand: node index.mjs
     envVars:
       - key: OPENAI_API_KEY
+        sync: false
+      - key: BYTE_APP_API_KEY
         sync: false
       - key: OPENAI_REALTIME_MODEL
         value: gpt-realtime-mini
@@ -28,6 +39,12 @@ services:
         value: marin
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: BYTE_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: BYTE_REALTIME_RATE_LIMIT_MAX
+        value: "10"
+      - key: BYTE_MEAL_PARSE_RATE_LIMIT_MAX
+        value: "30"
 
   - type: web
     name: byte-meal-parse
@@ -48,6 +65,12 @@ services:
         sync: false
       - key: OPENAI_API_KEY
         sync: false
-      # Comma-separated origins, or * (default in app CORS if unset). Prefer your Netlify URL.
+      - key: BYTE_APP_API_KEY
+        sync: false
+      # Comma-separated browser origins. Do not use *. Prefer your Netlify URL.
       - key: MEAL_PARSE_CORS_ORIGINS
         sync: false
+      - key: BYTE_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: BYTE_MEAL_PARSE_RATE_LIMIT_MAX
+        value: "30"
