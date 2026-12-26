@@ -1,5 +1,5 @@
 /**
- * POST /meal-parse — transcript → MealItem[] via OpenAI Chat Completions (gpt-4o-mini).
+ * POST /meal-parse — transcript → MealItem[] via OpenAI Chat Completions (gpt-6-luna).
  */
 import crypto from 'node:crypto'
 
@@ -102,7 +102,7 @@ export function registerMealParse(app, getApiKey) {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: process.env.OPENAI_MEAL_PARSE_MODEL || 'gpt-4o-mini',
+          model: process.env.OPENAI_MEAL_PARSE_MODEL || 'gpt-6-luna',
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: PARSE_SYSTEM_PROMPT },
@@ -111,7 +111,8 @@ export function registerMealParse(app, getApiKey) {
               content: `Parse this meal description into items:\n\n${transcript}`,
             },
           ],
-          temperature: 0.2,
+          // gpt-6-luna is a reasoning model: no custom temperature; 'none' keeps it fast and cheap like gpt-4o-mini.
+          reasoning_effort: 'none',
         }),
       })
 

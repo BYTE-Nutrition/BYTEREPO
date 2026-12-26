@@ -174,14 +174,14 @@ def extract_meal_structured(transcript: str) -> list[ExtractedLine]:
     if not key:
         raise RuntimeError("OPENAI_API_KEY is not set")
 
-    model = os.getenv("MEAL_PARSE_OPENAI_MODEL", "gpt-4o-mini").strip()
+    model = os.getenv("MEAL_PARSE_OPENAI_MODEL", "gpt-6-luna").strip()
     client = OpenAI(api_key=key)
 
     user_text = transcript.strip()
     completion = client.chat.completions.create(
         model=model,
-        temperature=0.1,
-        max_tokens=4096,
+        reasoning_effort="none",
+        max_completion_tokens=4096,
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
