@@ -22,17 +22,22 @@ services:
     envVars:
       - key: OPENAI_API_KEY
         sync: false
+      # Full model, not -mini: in testing (Dec 2026) mini kept running long,
+      # listing examples and using banned words despite the prompt; the full
+      # model followed it. Roughly 2–3× the cost per session. To go back,
+      # set gpt-realtime-2.1-mini here or on Render.
       - key: OPENAI_REALTIME_MODEL
-        value: gpt-realtime-2.1-mini
+        value: gpt-realtime-2.1
       - key: OPENAI_REALTIME_VOICE
         value: marin
       - key: ALLOWED_ORIGINS
         sync: false
       # ── How Byte talks ──────────────────────────────────────────────
-      # The app reads these from GET /realtime/config at the start of every
-      # session, so a change here applies to the next session, no app
-      # release needed. Out-of-range values fall back to the default and
-      # log a warning. Defaults live in BYTE_TALK_DEFAULTS in index.mjs.
+      # A change here applies to the next session, no app release needed.
+      # The prompt and voice are set by the proxy at session creation; the
+      # app reads the rest from GET /realtime/config. Out-of-range values
+      # fall back to the default and log a warning. Defaults live in
+      # BYTE_TALK_DEFAULTS in index.mjs.
       #
       # Playback speed of Byte's voice, 0.25–1.5 (1.0 is normal).
       - key: BYTE_VOICE_SPEED
@@ -55,8 +60,8 @@ services:
       # near_field (phone held close) or far_field (phone on the counter).
       - key: BYTE_NOISE_REDUCTION
         value: far_field
-      # Optional: replaces the whole coach prompt (DEFAULT_BYTE_INSTRUCTIONS
-      # in index.mjs). Leave unset to use the prompt in code.
+      # Optional: replaces the whole coach prompt (realtime-proxy/coachPrompt.cjs,
+      # the only copy). Leave unset to use the prompt in code.
       - key: BYTE_REALTIME_INSTRUCTIONS
         sync: false
 

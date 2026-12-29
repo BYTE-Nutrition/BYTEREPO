@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
-import { BYTE_REALTIME_COACH_BASE } from '@/lib/realtimeCoachBase'
 import { buildAssistantMealContextFromLive, mealParsePipelineConfigured } from '@/lib/realtimeMealContext'
 import type { MealItem } from '@/lib/types'
 import type { VoiceTranscriptMessage } from '@/lib/voiceTranscript'
@@ -17,9 +16,9 @@ export type UseOpenAiRealtimeVoiceOptions = {
   /** Sent as `X-Byte-Goals` when posting SDP (e.g. daily macro targets for the Realtime session). */
   goalsHeader?: string
   onError?: (message: string) => void
-  /** Parsed meal lines (USDA-backed when meal-parse is configured) — pushed into Realtime instructions. */
+  /** Parsed meal lines (USDA-backed when meal-parse is configured) — sent as a MEAL_ESTIMATES system message. */
   mealLiveItems?: MealItem[]
-  /** Optional hint for session instructions when Realtime user transcript is still empty (not used for the chat log). */
+  /** Optional hint for the meal estimates when Realtime user transcript is still empty (not used for the chat log). */
   coachTranscriptFallback?: string
 }
 
@@ -49,21 +48,34 @@ function parseEvent(raw: string): Record<string, unknown> | null {
   }
 }
 
-const MAX_INSTRUCTIONS_CHARS = 12_000
+const MAX_MEAL_CONTEXT_CHARS = 6_000
 
-function pushSessionInstructions(dc: RTCDataChannel, instructions: string) {
+/**
+ * The proxy owns Byte's prompt (realtime-proxy/index.mjs) and sets it when it
+ * creates the session, so the web app never sends instructions. The live meal
+ * estimates go in as one rolling system message instead: each update deletes
+ * the previous one, so the conversation holds only the latest.
+ */
+const lastMealContext = new WeakMap<RTCDataChannel, { id: string; text: string }>()
+
+function pushMealContext(dc: RTCDataChannel, block: string) {
   if (dc.readyState !== 'open') return
-  const text =
-    instructions.length > MAX_INSTRUCTIONS_CHARS
-      ? `${instructions.slice(0, MAX_INSTRUCTIONS_CHARS)}\n\n[truncated]`
-      : instructions
-  if (!text.trim()) return
+  const body = block.length > MAX_MEAL_CONTEXT_CHARS ? `${block.slice(0, MAX_MEAL_CONTEXT_CHARS)}\n[truncated]` : block
+  if (!body.trim()) return
+  const text = `MEAL_ESTIMATES (structured meal estimates, updates as they cook):\n${body}`
+  const previous = lastMealContext.get(dc)
+  if (previous?.text === text) return
+  if (previous) {
+    dc.send(JSON.stringify({ type: 'conversation.item.delete', item_id: previous.id }))
+  }
+  const id = `byte_meal_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
   dc.send(
     JSON.stringify({
-      type: 'session.update',
-      session: { type: 'realtime', instructions: text },
+      type: 'conversation.item.create',
+      item: { type: 'message', id, role: 'system', content: [{ type: 'input_text', text }] },
     }),
   )
+  lastMealContext.set(dc, { id, text })
 }
 
 function newMsgId(prefix: string): string {
@@ -144,14 +156,13 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
     }
   }, [audioRef])
 
-  const assistantInstructions = useMemo(() => {
+  const mealContext = useMemo(() => {
     const text = (userTranscript.trim() || coachTranscriptFallback.trim()).trim()
-    const block = buildAssistantMealContextFromLive(mealLiveItems, text, mealParsePipelineConfigured())
-    return `${BYTE_REALTIME_COACH_BASE}\n\n## Structured meal estimates (updates as they cook)\n${block}`
+    return buildAssistantMealContextFromLive(mealLiveItems, text, mealParsePipelineConfigured())
   }, [coachTranscriptFallback, mealLiveItems, userTranscript])
 
-  const assistantInstructionsRef = useRef('')
-  assistantInstructionsRef.current = assistantInstructions
+  const mealContextRef = useRef('')
+  mealContextRef.current = mealContext
 
   const handleDataMessage = useCallback(
     (raw: string) => {
@@ -351,7 +362,7 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
         })
         const dc = dcRef.current
         if (dc && dc.readyState === 'open') {
-          pushSessionInstructions(dc, assistantInstructionsRef.current)
+          pushMealContext(dc, mealContextRef.current)
         }
         return
       }
@@ -424,7 +435,7 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
         if (typeof e.data === 'string') handleDataMessage(e.data)
       })
       dc.addEventListener('open', () => {
-        pushSessionInstructions(dc, assistantInstructionsRef.current)
+        pushMealContext(dc, mealContextRef.current)
       })
 
       const offer = await pc.createOffer()
@@ -508,10 +519,10 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
     const dc = dcRef.current
     if (!dc) return
     const t = window.setTimeout(() => {
-      pushSessionInstructions(dc, assistantInstructionsRef.current)
+      pushMealContext(dc, mealContextRef.current)
     }, 450)
     return () => window.clearTimeout(t)
-  }, [assistantInstructions, status])
+  }, [mealContext, status])
 
   useEffect(() => {
     return () => {

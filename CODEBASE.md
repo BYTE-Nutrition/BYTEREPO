@@ -110,7 +110,6 @@ The repo is a loose "workspace" (not Yarn/Turbo workspaces) that contains the ma
 | `nutrition.ts` | **Offline** keyword-based meal parser. A hardcoded `FOODS` list (~40 items) with lowercase `keys`; `parseMealFromTranscript` splits the text on *and/with/plus/comma*, greedily matches the longest key per segment, and falls back to a generic estimate. Also exports `QUICK_SUGGESTIONS`. |
 | `mealParseApi.ts` | The HTTP client for `VITE_MEAL_PARSE_URL`. `parseMealWithApi(transcript)` POSTs JSON with a 12 s abort; `parseMealTranscriptBestEffort(transcript)` returns API items if non-empty, else falls back to `parseMealFromTranscript` (unless `VITE_MEAL_PARSE_STRICT` is set). `isMealParseStrict()` and `getMealParseUrl()` are used by the UI to explain errors. |
 | `realtimeMealContext.ts` | Builds the structured text block that the frontend pushes into the Realtime session's `instructions` every time parsed items change (so the voice agent can answer "is this too much?" using the same numbers as the UI). Also exports `mealItemsHaveUsdaBacking(items)` and `mealParsePipelineConfigured()`. |
-| `realtimeCoachBase.ts` | Default persona / system prompt for the Realtime coach (kept in sync with the server's `DEFAULT_BYTE_INSTRUCTIONS` fallback). |
 | `cookingTips.ts` | Regex → tip mapping driven by the current transcript + parsed items (used for the "Tips" card in the immersive UI). |
 | `voiceTranscript.ts` | Tiny type: `VoiceTranscriptMessage = { id, role, text, createdAt, status }`. |
 
