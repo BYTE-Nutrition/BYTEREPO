@@ -28,6 +28,37 @@ services:
         value: marin
       - key: ALLOWED_ORIGINS
         sync: false
+      # ── How Byte talks ──────────────────────────────────────────────
+      # The app reads these from GET /realtime/config at the start of every
+      # session, so a change here applies to the next session, no app
+      # release needed. Out-of-range values fall back to the default and
+      # log a warning. Defaults live in BYTE_TALK_DEFAULTS in index.mjs.
+      #
+      # Playback speed of Byte's voice, 0.25–1.5 (1.0 is normal).
+      - key: BYTE_VOICE_SPEED
+        value: "1.1"
+      # Hard cap on tokens per reply, 1–4096. Brevity itself comes from
+      # the prompt; this only stops a runaway reply.
+      - key: BYTE_MAX_OUTPUT_TOKENS
+        value: "4096"
+      # How loud speech must be to start a turn, 0–1. Raise it if kitchen
+      # noise sets Byte off; lower it if quiet speech gets missed.
+      - key: BYTE_VAD_THRESHOLD
+        value: "0.75"
+      # Audio kept from just before speech starts, 0–2000 ms.
+      - key: BYTE_VAD_PREFIX_PADDING_MS
+        value: "600"
+      # Silence before Byte decides you've finished, 200–5000 ms. Lower
+      # replies sooner; higher cuts you off less when you pause.
+      - key: BYTE_VAD_SILENCE_MS
+        value: "1200"
+      # near_field (phone held close) or far_field (phone on the counter).
+      - key: BYTE_NOISE_REDUCTION
+        value: far_field
+      # Optional: replaces the whole coach prompt (DEFAULT_BYTE_INSTRUCTIONS
+      # in index.mjs). Leave unset to use the prompt in code.
+      - key: BYTE_REALTIME_INSTRUCTIONS
+        sync: false
 
   - type: web
     name: byte-meal-parse
