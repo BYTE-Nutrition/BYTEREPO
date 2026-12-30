@@ -1,13 +1,7 @@
 import crypto from 'node:crypto'
-import {
-  checkAppApiKey,
-  clientIpFromHeaders,
-  consumeRateLimit,
-  corsHeadersForOrigin,
-  mealParseRateLimitMax,
-  rateLimitWindowMs,
-  readHeader,
-} from '../shared/byte-backend-security.mjs'
+import { corsHeadersForOrigin, createBackendGuard, readHeader } from '../realtime-proxy/byte-backend-security.mjs'
+
+const guard = createBackendGuard()
 
 const MAX_TRANSCRIPT = 8000
 
@@ -45,34 +39,24 @@ function normalizeItems(raw) {
   return out
 }
 
-function applyCors(req, res) {
-  const headers = corsHeadersForOrigin(readHeader(req.headers, 'origin'), {
-    methods: 'POST, OPTIONS',
-    headers: 'Content-Type, X-Byte-App-Key',
-  })
-  for (const [k, v] of Object.entries(headers)) {
-    res.setHeader(k, v)
-  }
+function setHeaders(res, headers) {
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
 }
 
 export default async function handler(req, res) {
-  applyCors(req, res)
+  setHeaders(res, corsHeadersForOrigin(readHeader(req.headers, 'origin'), 'POST, OPTIONS'))
 
   if (req.method === 'OPTIONS') return res.status(200).end()
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
 
-  const auth = checkAppApiKey(readHeader(req.headers, 'x-byte-app-key'))
-  if (!auth.ok) return res.status(auth.status).json({ error: auth.error })
-
-  const ip = clientIpFromHeaders(req.headers, req.socket?.remoteAddress || 'unknown')
-  const limit = consumeRateLimit('meal-parse', ip, {
-    windowMs: rateLimitWindowMs(),
-    max: mealParseRateLimitMax(),
+  const { headers, rejection } = await guard.check({
+    route: 'POST /api/meal-parse',
+    headers: req.headers,
+    ip: readHeader(req.headers, 'x-real-ip'), // set by Vercel
+    limit: 'meal',
   })
-  if (!limit.ok) {
-    res.setHeader('Retry-After', String(limit.retryAfterSec))
-    return res.status(429).json({ error: 'Too Many Requests' })
-  }
+  setHeaders(res, headers)
+  if (rejection) return res.status(rejection.status).json(rejection.body)
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) {

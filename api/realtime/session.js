@@ -1,16 +1,13 @@
 import coachPrompt from '../../realtime-proxy/coachPrompt.cjs'
 import {
-  checkAppApiKey,
-  clientIpFromHeaders,
-  consumeRateLimit,
   corsHeadersForOrigin,
-  rateLimitWindowMs,
+  createBackendGuard,
   readHeader,
-  realtimeRateLimitMax,
   sanitizeGoalsHeader,
-} from '../../shared/byte-backend-security.mjs'
+} from '../../realtime-proxy/byte-backend-security.mjs'
 
 const { byteInstructions } = coachPrompt
+const guard = createBackendGuard()
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
@@ -33,35 +30,25 @@ function getRawBody(req) {
   })
 }
 
-function applyCors(req, res) {
-  const headers = corsHeadersForOrigin(readHeader(req.headers, 'origin'), {
-    methods: 'GET, POST, OPTIONS',
-    headers: 'Content-Type, X-Byte-Goals, X-Byte-App-Key',
-  })
-  for (const [k, v] of Object.entries(headers)) {
-    res.setHeader(k, v)
-  }
+function setHeaders(res, headers) {
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
 }
 
 async function handler(req, res) {
-  applyCors(req, res)
+  setHeaders(res, corsHeadersForOrigin(readHeader(req.headers, 'origin'), 'GET, POST, OPTIONS'))
 
   if (req.method === 'OPTIONS') return res.status(200).end()
   if (req.method === 'GET') return res.status(200).send('byte-realtime-proxy: POST only.')
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
 
-  const auth = checkAppApiKey(readHeader(req.headers, 'x-byte-app-key'))
-  if (!auth.ok) return res.status(auth.status).json({ error: auth.error })
-
-  const ip = clientIpFromHeaders(req.headers, req.socket?.remoteAddress || 'unknown')
-  const limit = consumeRateLimit('realtime-session', ip, {
-    windowMs: rateLimitWindowMs(),
-    max: realtimeRateLimitMax(),
+  const { headers, rejection } = await guard.check({
+    route: 'POST /api/realtime/session',
+    headers: req.headers,
+    ip: readHeader(req.headers, 'x-real-ip'), // set by Vercel
+    limit: 'voice',
   })
-  if (!limit.ok) {
-    res.setHeader('Retry-After', String(limit.retryAfterSec))
-    return res.status(429).json({ error: 'Too Many Requests' })
-  }
+  setHeaders(res, headers)
+  if (rejection) return res.status(rejection.status).json(rejection.body)
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) return res.status(500).json({ error: 'OPENAI_API_KEY is not set' })

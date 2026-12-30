@@ -2,13 +2,6 @@
  * POST /meal-parse — transcript → MealItem[] via OpenAI Chat Completions (gpt-6-luna).
  */
 import crypto from 'node:crypto'
-import {
-  checkAppApiKey,
-  clientIpFromHeaders,
-  consumeRateLimit,
-  mealParseRateLimitMax,
-  rateLimitWindowMs,
-} from '../shared/byte-backend-security.mjs'
 
 const MAX_TRANSCRIPT = 8000
 
@@ -73,8 +66,9 @@ function normalizeItems(raw) {
 /**
  * @param {import('express').Express} app
  * @param {() => string | undefined} getApiKey
+ * @param {import('express').RequestHandler[]} before Checks the caller and reads the JSON body.
  */
-export function registerMealParse(app, getApiKey) {
+export function registerMealParse(app, getApiKey, before) {
   app.get('/meal-parse', (_req, res) => {
     res.type('text/plain').status(405).send(
       'byte-realtime-proxy: this URL is for POST only.\n' +
@@ -83,24 +77,7 @@ export function registerMealParse(app, getApiKey) {
     )
   })
 
-  app.post('/meal-parse', async (req, res) => {
-    const auth = checkAppApiKey(req.get('X-Byte-App-Key'))
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.error })
-      return
-    }
-
-    const ip = clientIpFromHeaders(req.headers, req.ip || 'unknown')
-    const limit = consumeRateLimit('meal-parse', ip, {
-      windowMs: rateLimitWindowMs(),
-      max: mealParseRateLimitMax(),
-    })
-    if (!limit.ok) {
-      res.setHeader('Retry-After', String(limit.retryAfterSec))
-      res.status(429).json({ error: 'Too Many Requests' })
-      return
-    }
-
+  app.post('/meal-parse', ...before, async (req, res) => {
     const apiKey = getApiKey()
     if (!apiKey) {
       res.status(500).json({ error: 'Server misconfiguration: OPENAI_API_KEY is not set' })

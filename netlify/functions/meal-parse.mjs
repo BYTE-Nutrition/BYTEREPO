@@ -1,36 +1,30 @@
 /**
  * Meal transcript → structured items via OpenAI Chat Completions (same as api/meal-parse.js).
- * Env: OPENAI_API_KEY, BYTE_APP_API_KEY (required in production), OPENAI_MEAL_PARSE_MODEL, ALLOWED_ORIGINS
+ * Env: OPENAI_API_KEY (required), OPENAI_MEAL_PARSE_MODEL, ALLOWED_ORIGINS, and the ones
+ * byte-backend-security.mjs reads.
  */
 import crypto from 'node:crypto'
 import {
-  checkAppApiKey,
-  clientIpFromHeaders,
-  consumeRateLimit,
   corsHeadersForOrigin,
-  mealParseRateLimitMax,
-  rateLimitWindowMs,
+  createBackendGuard,
   readHeader,
-} from '../../shared/byte-backend-security.mjs'
+} from '../../realtime-proxy/byte-backend-security.mjs'
+
+const guard = createBackendGuard()
 
 const MAX_TRANSCRIPT = 8000
 
 const PARSE_SYSTEM_PROMPT =
   'You are a nutrition data parser. Given a description of a meal or ingredients, return a JSON array of meal items with estimated nutritional data. Be accurate with quantities. Return only valid JSON, no explanation. Wrap the array in an object with key "items". Each item: id (string), name (string), amount (string), calories, protein, carbs, fat (numbers).'
 
-const CORS_OPTS = {
-  methods: 'POST, OPTIONS',
-  headers: 'Content-Type, X-Byte-App-Key',
-}
-
 function corsFor(event) {
-  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), CORS_OPTS)
+  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), 'POST, OPTIONS')
 }
 
-function json(statusCode, cors, body, extraHeaders = {}) {
+function json(statusCode, headers, body) {
   return {
     statusCode,
-    headers: { ...cors, 'Content-Type': 'application/json', ...extraHeaders },
+    headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }
 }
@@ -77,18 +71,15 @@ export const handler = async (event) => {
     return json(405, cors, { error: 'Method not allowed' })
   }
 
-  const auth = checkAppApiKey(readHeader(event.headers, 'x-byte-app-key'))
-  if (!auth.ok) {
-    return json(auth.status, cors, { error: auth.error })
-  }
-
-  const ip = clientIpFromHeaders(event.headers, 'unknown')
-  const limit = consumeRateLimit('meal-parse', ip, {
-    windowMs: rateLimitWindowMs(),
-    max: mealParseRateLimitMax(),
+  const { headers, rejection } = await guard.check({
+    route: 'POST /meal-parse',
+    headers: event.headers,
+    ip: readHeader(event.headers, 'x-nf-client-connection-ip'), // set by Netlify
+    limit: 'meal',
   })
-  if (!limit.ok) {
-    return json(429, cors, { error: 'Too Many Requests' }, { 'Retry-After': String(limit.retryAfterSec) })
+  Object.assign(cors, headers)
+  if (rejection) {
+    return json(rejection.status, cors, rejection.body)
   }
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY

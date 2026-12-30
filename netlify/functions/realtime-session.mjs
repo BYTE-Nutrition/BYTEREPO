@@ -1,21 +1,18 @@
 /**
  * OpenAI Realtime WebRTC SDP relay (same contract as api/realtime/session.js).
- * Env: OPENAI_API_KEY (required), BYTE_APP_API_KEY (required in production),
- * OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE, BYTE_REALTIME_INSTRUCTIONS, ALLOWED_ORIGINS
+ * Env: OPENAI_API_KEY (required), OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE,
+ * BYTE_REALTIME_INSTRUCTIONS, ALLOWED_ORIGINS, and the ones byte-backend-security.mjs reads.
  */
 import coachPrompt from '../../realtime-proxy/coachPrompt.cjs'
 import {
-  checkAppApiKey,
-  clientIpFromHeaders,
-  consumeRateLimit,
   corsHeadersForOrigin,
-  rateLimitWindowMs,
+  createBackendGuard,
   readHeader,
-  realtimeRateLimitMax,
   sanitizeGoalsHeader,
-} from '../../shared/byte-backend-security.mjs'
+} from '../../realtime-proxy/byte-backend-security.mjs'
 
 const { byteInstructions } = coachPrompt
+const guard = createBackendGuard()
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
@@ -29,13 +26,8 @@ function buildSessionConfigJson(instructions) {
   })
 }
 
-const CORS_OPTS = {
-  methods: 'GET, POST, OPTIONS',
-  headers: 'Content-Type, X-Byte-Goals, X-Byte-App-Key',
-}
-
 function corsFor(event) {
-  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), CORS_OPTS)
+  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), 'GET, POST, OPTIONS')
 }
 
 function decodeBody(event) {
@@ -46,10 +38,10 @@ function decodeBody(event) {
   return raw
 }
 
-function json(statusCode, cors, body, extraHeaders = {}) {
+function json(statusCode, headers, body) {
   return {
     statusCode,
-    headers: { ...cors, 'Content-Type': 'application/json', ...extraHeaders },
+    headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }
 }
@@ -72,18 +64,15 @@ export const handler = async (event) => {
     return json(405, cors, { error: 'Method not allowed' })
   }
 
-  const auth = checkAppApiKey(readHeader(event.headers, 'x-byte-app-key'))
-  if (!auth.ok) {
-    return json(auth.status, cors, { error: auth.error })
-  }
-
-  const ip = clientIpFromHeaders(event.headers, event.headers?.['client-ip'] || 'unknown')
-  const limit = consumeRateLimit('realtime-session', ip, {
-    windowMs: rateLimitWindowMs(),
-    max: realtimeRateLimitMax(),
+  const { headers, rejection } = await guard.check({
+    route: 'POST /realtime/session',
+    headers: event.headers,
+    ip: readHeader(event.headers, 'x-nf-client-connection-ip'), // set by Netlify
+    limit: 'voice',
   })
-  if (!limit.ok) {
-    return json(429, cors, { error: 'Too Many Requests' }, { 'Retry-After': String(limit.retryAfterSec) })
+  Object.assign(cors, headers)
+  if (rejection) {
+    return json(rejection.status, cors, rejection.body)
   }
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
