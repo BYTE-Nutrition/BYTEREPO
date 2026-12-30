@@ -21,8 +21,13 @@ The browser **never** receives your standard API key.
 - **URL:** Whatever you set in `VITE_REALTIME_SESSION_URL` (e.g. `https://api.example.com/realtime/session`)
 - **Content-Type:** `application/sdp` (or `text/plain` if your framework maps it)
 - **Body:** Raw WebRTC **offer** SDP string (not JSON).
-- **Optional headers:** `X-Byte-Goals` — free-text line appended to the Realtime `instructions` (e.g. `User's daily goals: 1800 kcal, 140g protein, …`). The Byte app sends the user’s macro targets when connecting.
-- **CORS:** Allow your web app origin (including custom headers if you use `X-Byte-Goals`).
+- **Who is calling** (`GET /realtime/config` checks these too):
+  - `X-Byte-App-Key` — must match the server's `BYTE_APP_API_KEY`.
+  - `Authorization: Bearer <access token>` — the signed-in user's current Supabase access token. The server checks it with Supabase's public keys, without calling Supabase.
+  - While the server's `REQUIRE_APP_AUTH` isn't `true`, a problem with either is only logged. When to turn it on: [README](../../README.md#turning-on-app-auth).
+- **Optional headers:** `X-Byte-Goals` — numeric daily goals only, max 120 characters, in the exact form `User's daily goals: 1800 kcal, 140g protein, 180g carbs, 60g fat.` Arbitrary free text is ignored and is **not** appended to Realtime instructions.
+- **CORS:** Set `ALLOWED_ORIGINS` to explicit browser origins (comma-separated). Do not use `*`. Native iOS clients with no `Origin` header are allowed. Allow the headers `Authorization`, `X-Byte-Goals` and `X-Byte-App-Key`.
+- **Rate limit:** 20 sessions a minute per signed-in user by default. Over limit → `429` with `Retry-After`. Requests without a valid sign-in are counted by IP address instead. Counts are kept in memory, so a restart clears them.
 
 ## Success response
 
@@ -42,20 +47,33 @@ Example:
 { "error": "Failed to create realtime session" }
 ```
 
+A refused caller also gets a `code`. `error` is written for the user; `code` is for the app.
+
+| Status | `code` | What to do |
+| ------ | ------ | ---------- |
+| `401`  | `app_key_missing`, `app_key_wrong` | Update the app: this build has no key, or the wrong one. |
+| `401`  | `token_missing`, `token_expired`, or another `token_…` | Refresh the access token and try once more, then ask the user to sign in. |
+| `429`  | `rate_limited` | Wait `Retry-After` seconds. |
+| `503`  | `server_not_ready` | Check the server: a setting is missing, or it couldn't load Supabase's public keys. |
+
 ## Server environment
 
 | Variable            | Required | Notes |
 | ------------------- | -------- | ----- |
 | `OPENAI_API_KEY`    | yes      | Standard org/project key; **never** exposed to the client. |
+| `BYTE_APP_API_KEY`  | yes in production | Shared app key. Clients send it as `X-Byte-App-Key`. |
+| `SUPABASE_URL`      | yes in production | Sign-in tokens from this Supabase project are accepted, and no others. |
+| `REQUIRE_APP_AUTH`  | no       | `true` rejects callers without a valid app key and sign-in. Default `false` only logs them. |
+| `ALLOWED_ORIGINS`   | yes for browser clients in production | Comma-separated origins. Wildcard `*` is ignored. |
 
-Optional: `ALLOWED_ORIGINS` (comma-separated) for CORS in production.
+Optional: `SUPABASE_JWT_SECRET` (legacy signing only), `BYTE_RATE_LIMIT_WINDOW_MS`, `BYTE_REALTIME_RATE_LIMIT_MAX`.
 
 ## Session configuration (server-side only)
 
 Your proxy should send a `session` field in the multipart body to OpenAI alongside `sdp`, for example:
 
 - `type`: `"realtime"`
-- `model`: e.g. `gpt-realtime-mini` (use a Realtime-capable model from OpenAI’s docs)
+- `model`: `gpt-realtime-2.1` (use a Realtime-capable model from OpenAI’s docs)
 - `instructions`: Short system prompt positioning the assistant as Byte’s cooking / meal-logging companion
 - `audio.output.voice`: e.g. `marin`
 - Optionally `audio.input.transcription` if you want streamed **user** transcripts for the UI (see OpenAI Realtime transcription docs)

@@ -1,10 +1,18 @@
 /**
  * OpenAI Realtime WebRTC SDP relay (same contract as api/realtime/session.js).
- * Env: OPENAI_API_KEY (required), OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE, BYTE_REALTIME_INSTRUCTIONS
+ * Env: OPENAI_API_KEY (required), OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE,
+ * BYTE_REALTIME_INSTRUCTIONS, ALLOWED_ORIGINS, and the ones byte-backend-security.mjs reads.
  */
 import coachPrompt from '../../realtime-proxy/coachPrompt.cjs'
+import {
+  corsHeadersForOrigin,
+  createBackendGuard,
+  readHeader,
+  sanitizeGoalsHeader,
+} from '../../realtime-proxy/byte-backend-security.mjs'
 
 const { byteInstructions } = coachPrompt
+const guard = createBackendGuard()
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
@@ -18,10 +26,8 @@ function buildSessionConfigJson(instructions) {
   })
 }
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Byte-Goals',
+function corsFor(event) {
+  return corsHeadersForOrigin(readHeader(event.headers, 'origin'), 'GET, POST, OPTIONS')
 }
 
 function decodeBody(event) {
@@ -32,17 +38,17 @@ function decodeBody(event) {
   return raw
 }
 
-function header(event, name) {
-  const h = event.headers || {}
-  const lower = name.toLowerCase()
-  for (const [k, v] of Object.entries(h)) {
-    if (k.toLowerCase() === lower) return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : ''
+function json(statusCode, headers, body) {
+  return {
+    statusCode,
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   }
-  return ''
 }
 
 export const handler = async (event) => {
   const method = event.httpMethod || 'GET'
+  const cors = corsFor(event)
 
   if (method === 'OPTIONS') {
     return { statusCode: 200, headers: cors, body: '' }
@@ -55,33 +61,32 @@ export const handler = async (event) => {
     }
   }
   if (method !== 'POST') {
-    return {
-      statusCode: 405,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Method not allowed' }),
-    }
+    return json(405, cors, { error: 'Method not allowed' })
+  }
+
+  const { headers, rejection } = await guard.check({
+    route: 'POST /realtime/session',
+    headers: event.headers,
+    ip: readHeader(event.headers, 'x-nf-client-connection-ip'), // set by Netlify
+    limit: 'voice',
+  })
+  Object.assign(cors, headers)
+  if (rejection) {
+    return json(rejection.status, cors, rejection.body)
   }
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) {
-    return {
-      statusCode: 500,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'OPENAI_API_KEY is not set' }),
-    }
+    return json(500, cors, { error: 'OPENAI_API_KEY is not set' })
   }
 
   const sdpOffer = decodeBody(event)
   if (!sdpOffer.trim()) {
-    return {
-      statusCode: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Expected SDP offer body' }),
-    }
+    return json(400, cors, { error: 'Expected SDP offer body' })
   }
 
   const baseInstructions = byteInstructions()
-  const goalsHeader = header(event, 'x-byte-goals')?.trim()
+  const goalsHeader = sanitizeGoalsHeader(readHeader(event.headers, 'x-byte-goals'))
   const instructions = goalsHeader ? `${baseInstructions}\n\n${goalsHeader}` : baseInstructions
 
   const fd = new FormData()
@@ -97,11 +102,7 @@ export const handler = async (event) => {
     const text = await r.text()
     if (!r.ok) {
       console.error('OpenAI error', r.status, text.slice(0, 500))
-      return {
-        statusCode: 502,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'Upstream realtime session failed' }),
-      }
+      return json(502, cors, { error: 'Upstream realtime session failed' })
     }
     return {
       statusCode: 200,
@@ -110,10 +111,6 @@ export const handler = async (event) => {
     }
   } catch (e) {
     console.error('realtime-session function', e)
-    return {
-      statusCode: 500,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Failed to create realtime session' }),
-    }
+    return json(500, cors, { error: 'Failed to create realtime session' })
   }
 }

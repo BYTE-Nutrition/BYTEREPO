@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +26,12 @@ load_dotenv(_env_dir / "dev.env")
 load_dotenv(_env_dir / ".env", override=True)
 
 import requests
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from backend_guard import BackendGuard, Rejection
 from fdc_nutrition import (
     legacy_phrase_parse,
     legacy_phrase_parse_with_trace,
@@ -47,23 +50,70 @@ logger.info(
 )
 
 
+_DEV_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+
+
+def _is_production() -> bool:
+    env = (os.getenv("NODE_ENV") or os.getenv("ENV") or "").strip().lower()
+    return env == "production" or os.getenv("RENDER", "").strip().lower() == "true"
+
+
 def _parse_cors_origins() -> list[str]:
-    """Comma-separated origins; strip whitespace. Default * when unset or empty."""
-    raw = (os.getenv("MEAL_PARSE_CORS_ORIGINS") or "*").strip()
-    if raw == "*":
-        return ["*"]
-    parts = [o.strip() for o in raw.split(",") if o.strip()]
-    return parts if parts else ["*"]
+    """Comma-separated origins. Never defaults to wildcard *; native clients send no Origin."""
+    raw = (os.getenv("MEAL_PARSE_CORS_ORIGINS") or os.getenv("ALLOWED_ORIGINS") or "").strip()
+    if raw and raw != "*":
+        parts = [o.strip() for o in raw.split(",") if o.strip() and o.strip() != "*"]
+        if parts:
+            return parts
+    if _is_production():
+        return []
+    return list(_DEV_CORS_ORIGINS)
 
 
-app = FastAPI(title="Byte USDA meal-parse")
+guard = BackendGuard(os.environ)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    guard.start()
+    yield
+
+
+app = FastAPI(title="Byte USDA meal-parse", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_parse_cors_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["POST", "OPTIONS", "GET"],
+    allow_headers=["Content-Type", "Authorization", "X-Byte-App-Key"],
 )
+
+
+class _Refused(Exception):
+    def __init__(self, rejection: Rejection, headers: dict[str, str]) -> None:
+        self.rejection = rejection
+        self.headers = headers
+
+
+@app.exception_handler(_Refused)
+def _send_refusal(_request: Request, refused: _Refused) -> JSONResponse:
+    return JSONResponse(refused.rejection.body, refused.rejection.status, refused.headers)
+
+
+def require_app(request: Request, response: Response) -> None:
+    """Checks the app key, the sign-in and the user's rate limit. See backend_guard.py."""
+    # Set by Cloudflare, which Render's public traffic comes through. It refuses
+    # requests that bring their own.
+    ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
+    verdict = guard.check(f"{request.method} {request.url.path}", request.headers, ip)
+    if verdict.rejection:
+        raise _Refused(verdict.rejection, verdict.headers)
+    response.headers.update(verdict.headers)
 
 
 class TranscriptBody(BaseModel):
@@ -127,7 +177,7 @@ def _empty_meal_parse_hint(*, openai_lines: int, openai_error: str | None = None
     return " ".join(parts)
 
 
-@app.post("/meal-parse")
+@app.post("/meal-parse", dependencies=[Depends(require_app)])
 def meal_parse(body: TranscriptBody) -> dict[str, Any]:
     key = os.getenv("USDA_API_KEY", "").strip()
     if not key:
@@ -167,7 +217,7 @@ def meal_parse(body: TranscriptBody) -> dict[str, Any]:
     return {"items": []}
 
 
-@app.post("/meal-parse/debug")
+@app.post("/meal-parse/debug", dependencies=[Depends(require_app)])
 def meal_parse_debug(body: TranscriptBody) -> dict[str, Any]:
     """Returns items plus a trace. Enable with MEAL_PARSE_DEBUG=1 on the server."""
     if os.getenv("MEAL_PARSE_DEBUG", "").strip() != "1":

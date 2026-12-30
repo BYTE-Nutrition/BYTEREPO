@@ -1,4 +1,13 @@
-const { byteInstructions } = require('../../realtime-proxy/coachPrompt.cjs')
+import coachPrompt from '../../realtime-proxy/coachPrompt.cjs'
+import {
+  corsHeadersForOrigin,
+  createBackendGuard,
+  readHeader,
+  sanitizeGoalsHeader,
+} from '../../realtime-proxy/byte-backend-security.mjs'
+
+const { byteInstructions } = coachPrompt
+const guard = createBackendGuard()
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
@@ -21,14 +30,25 @@ function getRawBody(req) {
   })
 }
 
+function setHeaders(res, headers) {
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
+}
+
 async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Byte-Goals')
+  setHeaders(res, corsHeadersForOrigin(readHeader(req.headers, 'origin'), 'GET, POST, OPTIONS'))
 
   if (req.method === 'OPTIONS') return res.status(200).end()
   if (req.method === 'GET') return res.status(200).send('byte-realtime-proxy: POST only.')
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+
+  const { headers, rejection } = await guard.check({
+    route: 'POST /api/realtime/session',
+    headers: req.headers,
+    ip: readHeader(req.headers, 'x-real-ip'), // set by Vercel
+    limit: 'voice',
+  })
+  setHeaders(res, headers)
+  if (rejection) return res.status(rejection.status).json(rejection.body)
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) return res.status(500).json({ error: 'OPENAI_API_KEY is not set' })
@@ -37,7 +57,7 @@ async function handler(req, res) {
   if (!sdpOffer.trim()) return res.status(400).json({ error: 'Expected SDP offer body' })
 
   const baseInstructions = byteInstructions()
-  const goalsHeader = req.headers['x-byte-goals']?.trim()
+  const goalsHeader = sanitizeGoalsHeader(readHeader(req.headers, 'x-byte-goals'))
   const instructions = goalsHeader ? `${baseInstructions}\n\n${goalsHeader}` : baseInstructions
 
   const fd = new FormData()
@@ -64,5 +84,5 @@ async function handler(req, res) {
 }
 
 handler.config = { api: { bodyParser: false } }
-module.exports = handler
-module.exports.default = handler
+export default handler
+export const config = { api: { bodyParser: false } }

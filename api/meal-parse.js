@@ -1,4 +1,7 @@
 import crypto from 'node:crypto'
+import { corsHeadersForOrigin, createBackendGuard, readHeader } from '../realtime-proxy/byte-backend-security.mjs'
+
+const guard = createBackendGuard()
 
 const MAX_TRANSCRIPT = 8000
 
@@ -36,13 +39,24 @@ function normalizeItems(raw) {
   return out
 }
 
+function setHeaders(res, headers) {
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
+}
+
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  setHeaders(res, corsHeadersForOrigin(readHeader(req.headers, 'origin'), 'POST, OPTIONS'))
 
   if (req.method === 'OPTIONS') return res.status(200).end()
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+
+  const { headers, rejection } = await guard.check({
+    route: 'POST /api/meal-parse',
+    headers: req.headers,
+    ip: readHeader(req.headers, 'x-real-ip'), // set by Vercel
+    limit: 'meal',
+  })
+  setHeaders(res, headers)
+  if (rejection) return res.status(rejection.status).json(rejection.body)
 
   const OPENAI_API_KEY = process.env.OPENAI_API_KEY
   if (!OPENAI_API_KEY) {

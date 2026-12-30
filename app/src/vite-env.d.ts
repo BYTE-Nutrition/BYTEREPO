@@ -6,6 +6,8 @@ interface ImportMetaEnv {
   readonly VITE_MEAL_PARSE_STRICT?: string
   /** Full URL of your OpenAI Realtime SDP relay (see app/docs/REALTIME_SESSION_API.md) */
   readonly VITE_REALTIME_SESSION_URL?: string
+  /** Public shared app key sent as X-Byte-App-Key. Must match server BYTE_APP_API_KEY. */
+  readonly VITE_BYTE_APP_API_KEY?: string
   /** Supabase project URL — from Supabase dashboard → Settings → API */
   readonly VITE_SUPABASE_URL: string
   /** Supabase anon/public key — from Supabase dashboard → Settings → API */

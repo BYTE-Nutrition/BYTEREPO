@@ -66,8 +66,9 @@ function normalizeItems(raw) {
 /**
  * @param {import('express').Express} app
  * @param {() => string | undefined} getApiKey
+ * @param {import('express').RequestHandler[]} before Checks the caller and reads the JSON body.
  */
-export function registerMealParse(app, getApiKey) {
+export function registerMealParse(app, getApiKey, before) {
   app.get('/meal-parse', (_req, res) => {
     res.type('text/plain').status(405).send(
       'byte-realtime-proxy: this URL is for POST only.\n' +
@@ -76,7 +77,7 @@ export function registerMealParse(app, getApiKey) {
     )
   })
 
-  app.post('/meal-parse', async (req, res) => {
+  app.post('/meal-parse', ...before, async (req, res) => {
     const apiKey = getApiKey()
     if (!apiKey) {
       res.status(500).json({ error: 'Server misconfiguration: OPENAI_API_KEY is not set' })

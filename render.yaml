@@ -1,8 +1,20 @@
-# Render Blueprint: free-tier web service for USDA meal-parse (FastAPI).
+# Render Blueprint: free-tier web services for the Node realtime-proxy and USDA meal-parse.
 # https://render.com/docs/infrastructure-as-code
 #
 # After you connect this repo in Render → New → Blueprint, set secret env vars
-# in the dashboard when prompted (USDA_API_KEY, OPENAI_API_KEY).
+# in the dashboard when prompted:
+#   OPENAI_API_KEY, USDA_API_KEY, BYTE_APP_API_KEY, SUPABASE_URL, REQUIRE_APP_AUTH,
+#   ALLOWED_ORIGINS, MEAL_PARSE_CORS_ORIGINS
+#
+# Render doesn't prompt for these on a service that already exists. Add them to
+# it by hand.
+#
+# Who may call: the apps send X-Byte-App-Key: <BYTE_APP_API_KEY> and the user's
+# Supabase access token with every request. Start with REQUIRE_APP_AUTH=false.
+# When to turn it on: README.md, "Turning on app auth".
+#
+# CORS: set ALLOWED_ORIGINS / MEAL_PARSE_CORS_ORIGINS to explicit browser origins.
+# Do not use *. Native iOS clients with no Origin header are still allowed.
 #
 # Netlify: set VITE_MEAL_PARSE_URL to your Render URL + path, e.g.
 #   https://byte-meal-parse.onrender.com/meal-parse
@@ -21,6 +33,17 @@ services:
     startCommand: node index.mjs
     envVars:
       - key: OPENAI_API_KEY
+        sync: false
+      # ── Who may call ────────────────────────────────────────────────
+      - key: BYTE_APP_API_KEY
+        sync: false
+      # Sign-in tokens from this Supabase project are accepted, and no others.
+      - key: SUPABASE_URL
+        sync: false
+      # false: a missing or wrong app key or sign-in is only logged.
+      # true: it's rejected with 401. Set it in the dashboard, not here: a
+      # value here would undo the dashboard's on the next Blueprint sync.
+      - key: REQUIRE_APP_AUTH
         sync: false
       # Full model, not -mini: in testing (Dec 2026) mini kept running long,
       # listing examples and using banned words despite the prompt; the full
@@ -64,6 +87,16 @@ services:
       # the only copy). Leave unset to use the prompt in code.
       - key: BYTE_REALTIME_INSTRUCTIONS
         sync: false
+      # ── Rate limits, per signed-in user ─────────────────────────────
+      - key: BYTE_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      # The app opens a session at launch, after each conversation, and
+      # every 45 seconds while Home waits with one warm.
+      - key: BYTE_REALTIME_RATE_LIMIT_MAX
+        value: "20"
+      # Reviewing one meal can send a call per ingredient.
+      - key: BYTE_MEAL_PARSE_RATE_LIMIT_MAX
+        value: "60"
 
   - type: web
     name: byte-meal-parse
@@ -84,6 +117,18 @@ services:
         sync: false
       - key: OPENAI_API_KEY
         sync: false
-      # Comma-separated origins, or * (default in app CORS if unset). Prefer your Netlify URL.
+      # Same three as byte-realtime-proxy above.
+      - key: BYTE_APP_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: REQUIRE_APP_AUTH
+        sync: false
+      # Comma-separated browser origins. Do not use *. Prefer your Netlify URL.
       - key: MEAL_PARSE_CORS_ORIGINS
         sync: false
+      # Per signed-in user.
+      - key: BYTE_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: BYTE_MEAL_PARSE_RATE_LIMIT_MAX
+        value: "60"
