@@ -439,7 +439,7 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
         pushMealContext(dc, mealContextRef.current)
       })
 
-      const offer = await pc.createOffer()
+      const [offer, authHeaders] = await Promise.all([pc.createOffer(), byteAppAuthHeaders()])
       if (ac.signal.aborted || pcRef.current !== pc) return
       await pc.setLocalDescription(offer)
       if (ac.signal.aborted || pcRef.current !== pc) return
@@ -447,7 +447,7 @@ export function useOpenAiRealtimeVoice(options: UseOpenAiRealtimeVoiceOptions) {
       const url = sessionUrl.trim()
       const sdpHeaders: Record<string, string> = {
         'Content-Type': 'application/sdp',
-        ...byteAppAuthHeaders(),
+        ...authHeaders,
       }
       const goals = goalsHeader?.trim()
       if (goals) {

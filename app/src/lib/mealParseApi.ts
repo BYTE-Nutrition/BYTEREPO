@@ -113,7 +113,7 @@ export async function parseMealWithApi(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        ...byteAppAuthHeaders(),
+        ...(await byteAppAuthHeaders()),
       },
       body: JSON.stringify({ transcript: text }),
       signal: combined.signal,
