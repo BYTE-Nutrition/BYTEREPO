@@ -11,11 +11,13 @@ In **Netlify** → your site → **Site configuration** → **Environment variab
 | Variable | Scopes | Value |
 |----------|--------|--------|
 | **`OPENAI_API_KEY`** | All (or at least **Functions** + any scope Netlify uses for serverless) | Your OpenAI secret key |
-| **`BYTE_APP_API_KEY`** | Functions | Shared app key. Production fails closed if this is unset. Clients must send `X-Byte-App-Key`. |
+| **`BYTE_APP_API_KEY`** | Functions | Shared app key. Clients send it as `X-Byte-App-Key`. |
+| **`SUPABASE_URL`** | Functions | Same project as `VITE_SUPABASE_URL`. Sign-in tokens from this project are accepted, and no others. |
+| **`REQUIRE_APP_AUTH`** | Functions | `false` logs a missing or wrong app key or sign-in and lets the request through. `true` rejects it with `401`. When to turn it on: [README](../README.md#turning-on-app-auth). |
 | **`ALLOWED_ORIGINS`** | Functions | Comma-separated browser origins. Do not use `*`. Native iOS clients with no `Origin` header are still allowed. |
 | **`VITE_BYTE_APP_API_KEY`** | Build | Same value as `BYTE_APP_API_KEY`. Vite embeds this in the client bundle so the app can send `X-Byte-App-Key`. |
 
-Without `OPENAI_API_KEY`, `/.netlify/functions/realtime-session` cannot call OpenAI. Without `BYTE_APP_API_KEY` in production, those functions return **503**.
+Without `OPENAI_API_KEY`, `/.netlify/functions/realtime-session` cannot call OpenAI. With `REQUIRE_APP_AUTH=true` but no `BYTE_APP_API_KEY` or `SUPABASE_URL`, no request can pass, and those functions return **503**.
 
 ### Required for the **browser build** (Vite embeds these)
 
@@ -41,7 +43,7 @@ Optional: `VITE_POSTHOG_KEY`, `VITE_MEAL_PARSE_STRICT`, `OPENAI_REALTIME_MODEL`,
 2. **DevTools** → **Network** → find **`realtime`** or the request whose URL ends with **`/realtime/session`** (method **POST**).
 3. **Success:** Response **Content-Type** is **`application/sdp`** (SDP answer). Status **200**.
 4. **Wrong:** Response is **HTML** (often `text/html`) — SPA fallback is winning; confirm deploy includes [`app/public/_redirects`](../app/public/_redirects) and [`netlify/functions/realtime-session.mjs`](../netlify/functions/realtime-session.mjs).
-5. **Wrong:** **401/500/503** — open **Netlify** → **Functions** → **realtime-session** logs; confirm **`OPENAI_API_KEY`** and **`BYTE_APP_API_KEY`** are set, and that the browser build has matching **`VITE_BYTE_APP_API_KEY`**.
+5. **Wrong:** **401/500/503** — open **Netlify** → **Functions** → **realtime-session** logs; the `[byte-auth]` lines give the reason. Confirm **`OPENAI_API_KEY`**, **`BYTE_APP_API_KEY`** and **`SUPABASE_URL`** are set, and that the browser build has matching **`VITE_BYTE_APP_API_KEY`**.
 
 ---
 
@@ -54,7 +56,7 @@ If the Python service is deployed (e.g. `https://byterepo.onrender.com`):
    (replace host with your real Render web service URL.)
 
 2. **Render** → service → **Environment**:  
-   **`BYTE_APP_API_KEY`** = the same shared app key as Netlify / `VITE_BYTE_APP_API_KEY`.  
+   **`BYTE_APP_API_KEY`**, **`SUPABASE_URL`** and **`REQUIRE_APP_AUTH`** = the same as on Netlify.  
    **`MEAL_PARSE_CORS_ORIGINS`** = every **browser origin** that will call this API, comma-separated (spaces after commas are fine). Do **not** use `*`. Examples:
    - Netlify only: `https://your-site.netlify.app`
    - Netlify **and** local Vite: `https://your-site.netlify.app,http://localhost:5173`  
