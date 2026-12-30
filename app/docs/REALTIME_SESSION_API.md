@@ -59,7 +59,7 @@ Optional: `BYTE_RATE_LIMIT_WINDOW_MS`, `BYTE_REALTIME_RATE_LIMIT_MAX`.
 Your proxy should send a `session` field in the multipart body to OpenAI alongside `sdp`, for example:
 
 - `type`: `"realtime"`
-- `model`: e.g. `gpt-realtime-mini` (use a Realtime-capable model from OpenAI’s docs)
+- `model`: `gpt-realtime-2.1` (use a Realtime-capable model from OpenAI’s docs)
 - `instructions`: Short system prompt positioning the assistant as Byte’s cooking / meal-logging companion
 - `audio.output.voice`: e.g. `marin`
 - Optionally `audio.input.transcription` if you want streamed **user** transcripts for the UI (see OpenAI Realtime transcription docs)

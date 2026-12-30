@@ -7,9 +7,6 @@ import crypto from 'node:crypto'
 export const BYTE_APP_KEY_HEADER = 'x-byte-app-key'
 export const GOALS_HEADER_MAX_LEN = 120
 
-export const CRISIS_GUARDRAIL = `CRISIS / SELF-HARM:
-If the user expresses self-harm, suicide, wanting to die, or being in crisis, immediately stop all cooking and nutrition talk. Respond with care in one or two short sentences and tell them to call or text 988 (US Suicide & Crisis Lifeline) or contact local emergency services. Do not continue meal logging, calorie advice, or cooking guidance until they clearly change the subject and are safe. You are not a crisis counselor.`
-
 const DEFAULT_DEV_ORIGINS = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -18,7 +15,7 @@ const DEFAULT_DEV_ORIGINS = [
 ]
 
 const GOALS_RE =
-  /^User's daily goals:\s*(\d{1,5})\s*kcal,\s*(\d{1,4})\s*g protein,\s*(\d{1,4})\s*g carbs,\s*(\d{1,4})\s*g fat\.?$/i
+  /^User's daily goals:\s*(\d{1,5})\s*k?cal,\s*(\d{1,4})\s*g protein,\s*(\d{1,4})\s*g carbs,\s*(\d{1,4})\s*g fat\.?$/i
 
 /** @type {Map<string, { count: number, resetAt: number }>} */
 const rateBuckets = new Map()
@@ -211,20 +208,7 @@ export function sanitizeGoalsHeader(raw) {
   if (protein < 0 || protein > 1000) return null
   if (carbs < 0 || carbs > 1000) return null
   if (fat < 0 || fat > 1000) return null
-  return `User daily nutrition goals (numeric only): ${calorie} kcal, ${protein}g protein, ${carbs}g carbs, ${fat}g fat.`
-}
-
-export function withCrisisGuardrail(instructions) {
-  const base = typeof instructions === 'string' ? instructions.trim() : ''
-  if (!base) return CRISIS_GUARDRAIL
-  if (base.includes('988 (US Suicide & Crisis Lifeline)')) return base
-  return `${base}\n\n${CRISIS_GUARDRAIL}`
-}
-
-export function buildRealtimeInstructions(baseInstructions, goalsHeader) {
-  const withCrisis = withCrisisGuardrail(baseInstructions)
-  const goals = sanitizeGoalsHeader(goalsHeader)
-  return goals ? `${withCrisis}\n\n${goals}` : withCrisis
+  return s
 }
 
 /** Test helper: clear in-memory rate-limit state. */

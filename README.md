@@ -61,7 +61,7 @@ Production (**external proxy**): use full **HTTPS** URLs pointing at **`realtime
 | `OPENAI_API_KEY` | **Required.** OpenAI API key; set on Railway/Render or in shell. |
 | `BYTE_APP_API_KEY` | **Required in production.** Shared app key; clients send `X-Byte-App-Key`. Fail closed if unset on Render/Netlify/Vercel. Optional for local `npm start`. |
 | `PORT` | Optional; default `5050`. |
-| `OPENAI_REALTIME_MODEL` | Optional; default `gpt-realtime-mini`. |
+| `OPENAI_REALTIME_MODEL` | Optional; default `gpt-realtime-2.1` (the full model, on purpose). |
 | `OPENAI_REALTIME_VOICE` | Optional; default `marin`. |
 | `ALLOWED_ORIGINS` | Comma-separated CORS allowlist. Do not use `*`. Native clients with no `Origin` header are allowed. |
 | `BYTE_RATE_LIMIT_WINDOW_MS` | Optional; default `60000`. |

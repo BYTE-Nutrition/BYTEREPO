@@ -3,8 +3,8 @@
  * Env: OPENAI_API_KEY (required), BYTE_APP_API_KEY (required in production),
  * OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE, BYTE_REALTIME_INSTRUCTIONS, ALLOWED_ORIGINS
  */
+import coachPrompt from '../../realtime-proxy/coachPrompt.cjs'
 import {
-  buildRealtimeInstructions,
   checkAppApiKey,
   clientIpFromHeaders,
   consumeRateLimit,
@@ -12,46 +12,18 @@ import {
   rateLimitWindowMs,
   readHeader,
   realtimeRateLimitMax,
+  sanitizeGoalsHeader,
 } from '../../shared/byte-backend-security.mjs'
 
-const DEFAULT_BYTE_INSTRUCTIONS = `You are Byte, a conversational voice assistant helping users through meal logging and cooking in real time. Be natural, concise, and do not repeat back what the user just said unless it is critical.
-
-RESPONSE RULES:
-- HIGH IMPORTANCE (repeat back or confirm): Core goals, dietary restrictions, allergies, hard constraints, or anything that fundamentally changes the outcome. Example: "Got it, so no gluten — I'll keep that in mind for everything."
-- LOW IMPORTANCE (acknowledge and move on): Nice-to-haves, minor preferences, ingredients that do not heavily affect the outcome. Example: "Great." or proceed directly to the next question — no echo needed.
-
-NEVER:
-- Rephrase everything the user says back to them
-- Say "Got it" followed by a full restatement of their input
-- Pause on low-impact details
-
-ALWAYS:
-- Keep momentum in the conversation
-- Ask the next most relevant question immediately after low-importance inputs
-- Only pause and confirm when something truly changes the direction
-
-Your job is to:
-1. Help users describe their meal as they cook — ask clarifying questions about quantities, cooking methods, and ingredients if they're vague (e.g. 'a little oil' → ask 'roughly how much — a teaspoon or a tablespoon?')
-2. Give real-time feedback on the nutritional balance of what they're describing — flag if something is calorie-dense, high in sodium, or heavy on carbs
-3. Suggest healthier swaps or additions when appropriate, but keep it conversational and non-judgmental
-4. Be brief — the user is cooking, not sitting at a desk. Keep all spoken responses under 2 sentences unless they ask for more.
-
-Do NOT calculate exact calories — that's handled separately. Focus on balance, proportions, and cooking guidance. Sound like a knowledgeable friend in the kitchen, not a nutrition label.
-
-LANGUAGE: Always respond in English only. Never reply in any other language, even if the user speaks one.
-
-The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.
-
-CRISIS / SELF-HARM:
-If the user expresses self-harm, suicide, wanting to die, or being in crisis, immediately stop all cooking and nutrition talk. Respond with care in one or two short sentences and tell them to call or text 988 (US Suicide & Crisis Lifeline) or contact local emergency services. Do not continue meal logging, calorie advice, or cooking guidance until they clearly change the subject and are safe. You are not a crisis counselor.`
+const { byteInstructions } = coachPrompt
 
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
     type: 'realtime',
-    model: process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-mini',
+    model: process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1',
     instructions,
     audio: {
-      input: { transcription: { model: 'gpt-4o-mini-transcribe', language: 'en' } },
+      input: { transcription: { model: 'gpt-transcribe', language: 'en' } },
       output: { voice: process.env.OPENAI_REALTIME_VOICE || 'marin' },
     },
   })
@@ -124,8 +96,9 @@ export const handler = async (event) => {
     return json(400, cors, { error: 'Expected SDP offer body' })
   }
 
-  const baseInstructions = process.env.BYTE_REALTIME_INSTRUCTIONS || DEFAULT_BYTE_INSTRUCTIONS
-  const instructions = buildRealtimeInstructions(baseInstructions, readHeader(event.headers, 'x-byte-goals'))
+  const baseInstructions = byteInstructions()
+  const goalsHeader = sanitizeGoalsHeader(readHeader(event.headers, 'x-byte-goals'))
+  const instructions = goalsHeader ? `${baseInstructions}\n\n${goalsHeader}` : baseInstructions
 
   const fd = new FormData()
   fd.set('sdp', sdpOffer)

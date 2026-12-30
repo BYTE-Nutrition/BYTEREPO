@@ -21,8 +21,8 @@ import dotenv from 'dotenv'
 import cors from 'cors'
 import express from 'express'
 import { registerMealParse } from './meal-parse.mjs'
+import coachPrompt from './coachPrompt.cjs'
 import {
-  buildRealtimeInstructions,
   checkAppApiKey,
   clientIpFromHeaders,
   consumeRateLimit,
@@ -30,7 +30,10 @@ import {
   parseAllowedOrigins,
   rateLimitWindowMs,
   realtimeRateLimitMax,
+  sanitizeGoalsHeader,
 } from '../shared/byte-backend-security.mjs'
+
+const { byteInstructions } = coachPrompt
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 dotenv.config({ path: path.join(__dirname, '.env') })
@@ -38,46 +41,76 @@ dotenv.config({ path: path.join(__dirname, '.env') })
 const PORT = Number(process.env.PORT) || 5050
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY
 
-const DEFAULT_BYTE_INSTRUCTIONS = `You are Byte, a conversational voice assistant helping users through meal logging and cooking in real time. Be natural, concise, and do not repeat back what the user just said unless it is critical.
 
-RESPONSE RULES:
-- HIGH IMPORTANCE (repeat back or confirm): Core goals, dietary restrictions, allergies, hard constraints, or anything that fundamentally changes the outcome. Example: "Got it, so no gluten — I'll keep that in mind for everything."
-- LOW IMPORTANCE (acknowledge and move on): Nice-to-haves, minor preferences, ingredients that do not heavily affect the outcome. Example: "Great." or proceed directly to the next question — no echo needed.
+/**
+ * How Byte talks, set per environment in Render (see render.yaml). The coach
+ * prompt and voice are applied here at session creation. Speed, VAD, noise
+ * reduction and the reply cap can't be set at creation, so the iOS app
+ * fetches them from GET /realtime/config and applies them in its
+ * session.update; its built-in copies are only a fallback for when this
+ * endpoint can't be reached.
+ *
+ * A missing or out-of-range value falls back to the default below with a
+ * warning, so a typo in the dashboard can't break sessions.
+ */
+const BYTE_TALK_DEFAULTS = {
+  speed: 1.1,
+  maxOutputTokens: 4096,
+  vadThreshold: 0.75,
+  vadPrefixPaddingMs: 600,
+  vadSilenceMs: 1200,
+  noiseReduction: 'far_field',
+}
 
-NEVER:
-- Rephrase everything the user says back to them
-- Say "Got it" followed by a full restatement of their input
-- Pause on low-impact details
+function envNumber(key, fallback, min, max, { integer = false } = {}) {
+  const raw = process.env[key]
+  if (raw === undefined || raw.trim() === '') return fallback
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
+    console.warn(`[byte-talk] ${key}=${JSON.stringify(raw)} is not ${integer ? 'an integer' : 'a number'} in ${min}–${max}; using ${fallback}`)
+    return fallback
+  }
+  return value
+}
 
-ALWAYS:
-- Keep momentum in the conversation
-- Ask the next most relevant question immediately after low-importance inputs
-- Only pause and confirm when something truly changes the direction
+function envChoice(key, fallback, choices) {
+  const raw = process.env[key]?.trim()
+  if (!raw) return fallback
+  if (!choices.includes(raw)) {
+    console.warn(`[byte-talk] ${key}=${JSON.stringify(raw)} is not one of ${choices.join(', ')}; using ${fallback}`)
+    return fallback
+  }
+  return raw
+}
 
-Your job is to:
-1. Help users describe their meal as they cook — ask clarifying questions about quantities, cooking methods, and ingredients if they're vague (e.g. 'a little oil' → ask 'roughly how much — a teaspoon or a tablespoon?')
-2. Give real-time feedback on the nutritional balance of what they're describing — flag if something is calorie-dense, high in sodium, or heavy on carbs
-3. Suggest healthier swaps or additions when appropriate, but keep it conversational and non-judgmental
-4. Be brief — the user is cooking, not sitting at a desk. Keep all spoken responses under 2 sentences unless they ask for more.
-
-Do NOT calculate exact calories — that's handled separately. Focus on balance, proportions, and cooking guidance. Sound like a knowledgeable friend in the kitchen, not a nutrition label.
-
-LANGUAGE: Always respond in English only. Never reply in any other language, even if the user speaks one.
-
-The client may send session updates with structured meal estimates from the USDA FoodData Central pipeline; when present, use those numbers for portion and health questions and say they come from USDA-backed data.
-
-CRISIS / SELF-HARM:
-If the user expresses self-harm, suicide, wanting to die, or being in crisis, immediately stop all cooking and nutrition talk. Respond with care in one or two short sentences and tell them to call or text 988 (US Suicide & Crisis Lifeline) or contact local emergency services. Do not continue meal logging, calorie advice, or cooking guidance until they clearly change the subject and are safe. You are not a crisis counselor.`
+function byteTalkSettings() {
+  return {
+    /** Playback speed of Byte's voice, 0.25–1.5. */
+    speed: envNumber('BYTE_VOICE_SPEED', BYTE_TALK_DEFAULTS.speed, 0.25, 1.5),
+    /** Hard cap on tokens per reply (the API's maximum is 4096). */
+    maxOutputTokens: envNumber('BYTE_MAX_OUTPUT_TOKENS', BYTE_TALK_DEFAULTS.maxOutputTokens, 1, 4096, { integer: true }),
+    vad: {
+      /** How loud speech must be to open a turn, 0–1. Higher ignores more kitchen noise. */
+      threshold: envNumber('BYTE_VAD_THRESHOLD', BYTE_TALK_DEFAULTS.vadThreshold, 0, 1),
+      /** Audio kept from just before speech starts, in ms. */
+      prefixPaddingMs: envNumber('BYTE_VAD_PREFIX_PADDING_MS', BYTE_TALK_DEFAULTS.vadPrefixPaddingMs, 0, 2000, { integer: true }),
+      /** Silence before Byte decides the user has finished, in ms. */
+      silenceDurationMs: envNumber('BYTE_VAD_SILENCE_MS', BYTE_TALK_DEFAULTS.vadSilenceMs, 200, 5000, { integer: true }),
+    },
+    /** near_field for a phone held close, far_field for one across the counter. */
+    noiseReduction: envChoice('BYTE_NOISE_REDUCTION', BYTE_TALK_DEFAULTS.noiseReduction, ['near_field', 'far_field']),
+  }
+}
 
 /** Initial session for POST /v1/realtime/calls — keep fields aligned with OpenAI’s allowlist (no turn_detection here). */
 function buildSessionConfigJson(instructions) {
   return JSON.stringify({
     type: 'realtime',
-    model: process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-mini',
+    model: process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1',
     instructions,
     audio: {
       input: {
-        transcription: { model: 'gpt-4o-mini-transcribe', language: 'en' },
+        transcription: { model: 'gpt-transcribe', language: 'en' },
       },
       output: { voice: process.env.OPENAI_REALTIME_VOICE || 'marin' },
     },
@@ -133,6 +166,11 @@ app.get('/realtime/session', (_req, res) => {
   )
 })
 
+/** Speed, VAD, noise reduction and reply cap, for the app's session.update. */
+app.get('/realtime/config', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json(byteTalkSettings())
+})
+
 app.post('/realtime/session', async (req, res) => {
   if (rejectUnauthorized(req, res)) return
   if (rejectRateLimited(req, res, 'realtime-session', realtimeRateLimitMax())) return
@@ -148,8 +186,12 @@ app.post('/realtime/session', async (req, res) => {
     return
   }
 
-  const baseInstructions = process.env.BYTE_REALTIME_INSTRUCTIONS || DEFAULT_BYTE_INSTRUCTIONS
-  const instructions = buildRealtimeInstructions(baseInstructions, req.get('X-Byte-Goals'))
+  const baseInstructions = byteInstructions()
+  const goalsHeader = sanitizeGoalsHeader(req.get('X-Byte-Goals'))
+  const instructions = goalsHeader
+    ? `${baseInstructions}\n\n${goalsHeader}`
+    : baseInstructions
+
   const sessionJson = buildSessionConfigJson(instructions)
 
   const fd = new FormData()
